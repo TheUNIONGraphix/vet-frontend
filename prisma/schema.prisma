@@ -1,0 +1,48 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mongodb"
+  url      = env("DATABASE_URL")
+}
+
+model ConsultRoom {
+  id          String           @id @default(auto()) @map("_id") @db.ObjectId
+  requestUuid String           @unique
+  accountId   String
+  petId       String
+  method      String
+  status      String
+  petName     String?
+  symptoms    String?
+  vetUuid     String?
+  vetAccountId String?
+  vetName     String?
+  vetSpecialty String?
+  desiredDepartment String?
+  declinedVetUuids String[]
+  hospitalUuid String?
+  hospitalName String?
+  hospitalAddress String?
+  openedAt    DateTime         @default(now())
+  endedAt     DateTime?
+  updatedAt   DateTime         @updatedAt
+  messages    ConsultMessage[]
+
+  @@map("consult_rooms")
+}
+
+model ConsultMessage {
+  id        String      @id @default(auto()) @map("_id") @db.ObjectId
+  roomId    String      @db.ObjectId
+  room      ConsultRoom @relation(fields: [roomId], references: [id])
+  sender    String
+  body      String      @default("")
+  mediaKind String?
+  mediaName String?
+  createdAt DateTime    @default(now())
+
+  @@index([roomId, createdAt])
+  @@map("consult_messages")
+}

@@ -1,0 +1,50 @@
+@import 'tailwindcss';
+
+@theme inline {
+  --font-sans: var(--font-noto), 'Noto Sans KR', sans-serif;
+}
+
+html,
+body {
+  height: 100dvh;
+  max-height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+  scrollbar-width: none;
+}
+
+html::-webkit-scrollbar,
+body::-webkit-scrollbar,
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+
+.scrollbar-none {
+  scrollbar-width: none;
+}
+
+button,
+a {
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+input,
+textarea,
+select {
+  font-size: 16px;
+}
+
+input:-webkit-autofill,
+input:-webkit-autofill:hover,
+input:-webkit-autofill:focus {
+  -webkit-text-fill-color: #4e3b3d;
+  caret-color: #4e3b3d;
+  box-shadow: 0 0 0 1000px #ffffff inset;
+}
+
+body {
+  background: #faf6f2;
+  color: #4e3b3d;
+  font-family: var(--font-noto), 'Noto Sans KR', sans-serif;
+}

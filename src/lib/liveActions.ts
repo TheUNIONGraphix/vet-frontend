@@ -1,0 +1,130 @@
+'use server';
+
+import type { ConsultMatchNotice } from '@/lib/consultMatchNotice';
+import { currentVet } from '@/lib/consultQueries';
+import { endLiveRoom, isRoomId, sendVetMessage } from '@/lib/liveRooms';
+import { listRecentMatchNotices } from '@/lib/matchEventBus';
+import { startMatchEventConsumer } from '@/lib/matchEventConsumer';
+import {
+  blockConsultPartner,
+  rateConsultPartner,
+  reportConsultPartner,
+} from '@/lib/consultRelations';
+import {
+  acceptMatchRequest,
+  isRequestUuid,
+  rejectMatchRequest,
+  vetCanAccessRoom,
+  vetHasOpenConsult,
+  vetOwns,
+} from '@/lib/matchRequests';
+
+export async function pullMatchNotices(seenIds: string[]) {
+  const actor = await currentVet();
+  if (!actor) return [] as ConsultMatchNotice[];
+  void startMatchEventConsumer().catch(() => undefined);
+  const seen = new Set(seenIds.filter((id) => id).slice(-80));
+  const busy = await vetHasOpenConsult(actor).catch(() => false);
+  return listRecentMatchNotices().filter((event) => {
+    if (!event.eventId || seen.has(event.eventId) || !vetOwns(event, actor)) return false;
+    if (busy && event.type === 'waiting') return false;
+    return true;
+  });
+}
+
+export async function acceptWaitingConsult(requestUuid: string) {
+  const actor = await currentVet();
+  if (!actor || !isRequestUuid(requestUuid)) {
+    return { ok: false as const, message: '로그인 후 다시 시도해 주세요.' };
+  }
+  try {
+    const result = await acceptMatchRequest(requestUuid, actor);
+    if (!result.ok) return { ok: false as const, message: result.message };
+    return {
+      ok: true as const,
+      message: '',
+      roomId: result.roomId,
+      petName: result.petName,
+      symptoms: result.symptoms,
+      method: result.method,
+      vetName: result.vetName,
+      hospitalName: result.hospitalName,
+    };
+  } catch {
+    return { ok: false as const, message: '상담을 연결하지 못했습니다.' };
+  }
+}
+
+export async function rejectWaitingConsult(requestUuid: string) {
+  const actor = await currentVet();
+  if (!actor || !isRequestUuid(requestUuid)) {
+    return { ok: false as const, message: '로그인 후 다시 시도해 주세요.' };
+  }
+  try {
+    const result = await rejectMatchRequest(requestUuid, actor);
+    return result.ok
+      ? { ok: true as const, message: '' }
+      : { ok: false as const, message: result.message };
+  } catch {
+    return { ok: false as const, message: '상담 요청을 거절하지 못했습니다.' };
+  }
+}
+
+export async function sendConsultLine(roomId: string, text: string) {
+  const body = text.trim();
+  const actor = await currentVet();
+  if (!actor || !isRoomId(roomId) || !body || body.length > 300 || !(await vetCanAccessRoom(roomId, actor))) {
+    return { ok: false as const, closed: false, messages: [] };
+  }
+  try {
+    const saved = await sendVetMessage(roomId, body);
+    return {
+      ok: saved.ok,
+      closed: !saved.ok,
+      messages: saved.ok ? saved.messages : [],
+    };
+  } catch {
+    return { ok: false as const, closed: false, messages: [] };
+  }
+}
+
+export async function closeConsult(roomId: string) {
+  const actor = await currentVet();
+  if (!actor || !isRoomId(roomId) || !(await vetCanAccessRoom(roomId, actor))) return { ok: false as const };
+  try {
+    await endLiveRoom(roomId);
+    return { ok: true as const };
+  } catch {
+    return { ok: false as const };
+  }
+}
+
+export async function rateEndedConsult(roomId: string, score: number, note: string) {
+  const actor = await currentVet();
+  if (!actor || !isRoomId(roomId)) return { ok: false as const, message: '로그인 후 다시 시도해 주세요.' };
+  try {
+    return await rateConsultPartner(actor, roomId, score, note);
+  } catch {
+    return { ok: false as const, message: '평점을 저장하지 못했습니다.' };
+  }
+}
+
+export async function reportEndedConsult(roomId: string, reason: string) {
+  const actor = await currentVet();
+  if (!actor || !isRoomId(roomId)) return { ok: false as const, message: '로그인 후 다시 시도해 주세요.' };
+  try {
+    return await reportConsultPartner(actor, roomId, reason);
+  } catch {
+    return { ok: false as const, message: '신고를 저장하지 못했습니다.' };
+  }
+}
+
+export async function blockEndedConsult(roomId: string) {
+  const actor = await currentVet();
+  if (!actor || !isRoomId(roomId)) return { ok: false as const, message: '로그인 후 다시 시도해 주세요.' };
+  try {
+    return await blockConsultPartner(actor, roomId);
+  } catch {
+    return { ok: false as const, message: '다시 만나지 않기를 저장하지 못했습니다.' };
+  }
+}
