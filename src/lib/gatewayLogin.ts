@@ -26,15 +26,37 @@ function gatewayBaseUrl() {
   return (configured || FALLBACK_GATEWAY).replace(/\/$/, '');
 }
 
-function firstIp(value: string | null) {
-  const candidate = value?.split(',')[0]?.trim() ?? '';
-  if (!candidate || /\s/.test(candidate)) return '';
-  return candidate;
+function ipv4(value: string) {
+  const match = /^(\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?$/.exec(value);
+  if (!match) return '';
+  const ok = match[1].split('.').every((part) => Number(part) <= 255);
+  return ok ? match[1] : '';
 }
 
-async function clientIp() {
+function ipv6(value: string) {
+  const address = value.startsWith('[') ? value.slice(1, value.indexOf(']')) : value;
+  if (!address.includes(':') || address.includes('%') || address.split('::').length > 2) return '';
+  if (!/^[0-9a-fA-F:]+$/.test(address)) return '';
+  return address;
+}
+
+function ipCandidates(value: string | null) {
+  if (!value) return [];
+  return value
+    .split(',')
+    .map((part) => part.trim())
+    .map((part) => ipv4(part) || ipv6(part))
+    .filter(Boolean);
+}
+
+async function clientIps() {
   const requestHeaders = await headers();
-  return firstIp(requestHeaders.get('x-real-ip')) || firstIp(requestHeaders.get('x-forwarded-for'));
+  const found = [
+    ...ipCandidates(requestHeaders.get('x-vercel-forwarded-for')),
+    ...ipCandidates(requestHeaders.get('x-real-ip')),
+    ...ipCandidates(requestHeaders.get('x-forwarded-for')),
+  ];
+  return found.length > 0 ? [...new Set(found)] : ['127.0.0.1'];
 }
 
 function failure(serverMessage: string) {
@@ -109,30 +131,49 @@ function roleDecision(claims: Record<string, unknown>, data: Record<string, unkn
   };
 }
 
-export async function loginWithGateway(loginId: string, password: string): Promise<GatewayLoginResult> {
-  const id = loginId.trim();
-  if (!id) return { ok: false, message: '아이디를 입력해 주세요.' };
-  if (!password) return { ok: false, message: '비밀번호를 입력해 주세요.' };
-  const internalKey = readServerEnv('GATEWAY_BFF_INTERNAL_KEY');
-  const ip = internalKey ? await clientIp() : '';
-  if (internalKey && !ip) {
-    return { ok: false, message: failure('로그인 연결 설정이 없습니다.') };
-  }
-
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 15000);
-  try {
-    const response = await fetch(`${gatewayBaseUrl()}${LOGIN_PATH}`, {
+async function requestLogin(
+  loginId: string,
+  password: string,
+  internalKey: string,
+  ips: string[],
+  signal: AbortSignal,
+) {
+  const attempt = (ip: string) =>
+    fetch(`${gatewayBaseUrl()}${LOGIN_PATH}`, {
       method: 'POST',
       headers: {
         Accept: 'application/json',
         'Content-Type': 'application/json',
         ...(internalKey ? { 'X-BFF-Internal-Key': internalKey, 'X-Client-IP': ip } : {}),
       },
-      body: JSON.stringify({ loginId: id, password }),
+      body: JSON.stringify({ loginId, password }),
       cache: 'no-store',
-      signal: controller.signal,
+      signal,
     });
+
+  let response = await attempt(ips[0] ?? '');
+  if (!internalKey || response.status !== 403) return response;
+  const preview: unknown = await response.clone().json().catch(() => null);
+  const code = asRecord(preview)?.code;
+  if (code !== 'BFF_ACCESS_DENIED') return response;
+  for (const ip of [...ips.slice(1), '127.0.0.1']) {
+    response = await attempt(ip);
+    if (response.status !== 403) return response;
+  }
+  return response;
+}
+
+export async function loginWithGateway(loginId: string, password: string): Promise<GatewayLoginResult> {
+  const id = loginId.trim();
+  if (!id) return { ok: false, message: '아이디를 입력해 주세요.' };
+  if (!password) return { ok: false, message: '비밀번호를 입력해 주세요.' };
+  const internalKey = readServerEnv('GATEWAY_BFF_INTERNAL_KEY');
+  const ips = internalKey ? await clientIps() : [];
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  try {
+    const response = await requestLogin(id, password, internalKey, ips, controller.signal);
     const parsed: unknown = await response.json().catch(() => null);
     const body = asRecord(parsed);
     const data = asRecord(body?.data);
