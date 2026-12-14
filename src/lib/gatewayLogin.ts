@@ -1,3 +1,4 @@
+import { headers } from 'next/headers';
 import { readServerEnv } from '@/lib/serverEnv';
 
 const LOGIN_PATH = '/auth-service/api/auth/login';
@@ -23,6 +24,17 @@ type RoleHit = { key: string; value: string };
 function gatewayBaseUrl() {
   const configured = readServerEnv('NEXT_PUBLIC_API_URL') || readServerEnv('API_URL');
   return (configured || FALLBACK_GATEWAY).replace(/\/$/, '');
+}
+
+function firstIp(value: string | null) {
+  const candidate = value?.split(',')[0]?.trim() ?? '';
+  if (!candidate || /\s/.test(candidate)) return '';
+  return candidate;
+}
+
+async function clientIp() {
+  const requestHeaders = await headers();
+  return firstIp(requestHeaders.get('x-real-ip')) || firstIp(requestHeaders.get('x-forwarded-for'));
 }
 
 function failure(serverMessage: string) {
@@ -101,6 +113,11 @@ export async function loginWithGateway(loginId: string, password: string): Promi
   const id = loginId.trim();
   if (!id) return { ok: false, message: '아이디를 입력해 주세요.' };
   if (!password) return { ok: false, message: '비밀번호를 입력해 주세요.' };
+  const internalKey = readServerEnv('GATEWAY_BFF_INTERNAL_KEY');
+  const ip = internalKey ? await clientIp() : '';
+  if (internalKey && !ip) {
+    return { ok: false, message: failure('로그인 연결 설정이 없습니다.') };
+  }
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 15000);
@@ -110,6 +127,7 @@ export async function loginWithGateway(loginId: string, password: string): Promi
       headers: {
         Accept: 'application/json',
         'Content-Type': 'application/json',
+        ...(internalKey ? { 'X-BFF-Internal-Key': internalKey, 'X-Client-IP': ip } : {}),
       },
       body: JSON.stringify({ loginId: id, password }),
       cache: 'no-store',
