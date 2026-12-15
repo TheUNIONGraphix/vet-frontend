@@ -2,6 +2,7 @@ import { setDefaultResultOrder } from 'node:dns';
 import { setDefaultAutoSelectFamily } from 'node:net';
 import { cache } from 'react';
 import { MongoClient } from 'mongodb';
+import { consultMongoOptions } from '@/lib/consultMongo';
 
 setDefaultResultOrder('ipv4first');
 setDefaultAutoSelectFamily(false);
@@ -67,12 +68,7 @@ async function dashboardDb() {
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error('DATABASE_URL');
   if (!dashMongo.vetDashMongo) {
-    dashMongo.vetDashMongo = new MongoClient(url, {
-      serverSelectionTimeoutMS: 8000,
-      autoSelectFamily: false,
-      family: 4,
-      tls: true,
-    });
+    dashMongo.vetDashMongo = new MongoClient(url, consultMongoOptions(url));
   }
   await dashMongo.vetDashMongo.connect();
   return dashMongo.vetDashMongo.db();

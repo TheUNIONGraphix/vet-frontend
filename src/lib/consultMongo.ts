@@ -7,12 +7,13 @@ setDefaultAutoSelectFamily(false);
 
 const globalMongo = globalThis as typeof globalThis & { vetConsultMongo?: MongoClient };
 
-export function consultMongoOptions(): MongoClientOptions {
+export function consultMongoOptions(url = process.env.DATABASE_URL ?? ''): MongoClientOptions {
+  const tls = url.startsWith('mongodb+srv://') || /(?:^|[?&])(?:tls|ssl)=true(?:&|$)/i.test(url);
   return {
     serverSelectionTimeoutMS: 8000,
     autoSelectFamily: false,
     family: 4,
-    tls: true,
+    tls,
   };
 }
 
@@ -26,7 +27,7 @@ function client() {
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error('DATABASE_URL');
   if (!globalMongo.vetConsultMongo) {
-    globalMongo.vetConsultMongo = new MongoClient(url, consultMongoOptions());
+    globalMongo.vetConsultMongo = new MongoClient(url, consultMongoOptions(url));
   }
   return globalMongo.vetConsultMongo;
 }
