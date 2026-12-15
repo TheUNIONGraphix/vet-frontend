@@ -1,7 +1,7 @@
 'use client';
 
-import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
-import { useRouter } from 'next/navigation';
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { usePathname, useRouter } from 'next/navigation';
 import { acceptWaitingConsult, rejectWaitingConsult } from '@/lib/liveActions';
 
 export type ConsultAlertApi = {
@@ -17,6 +17,7 @@ export function useConsultAlerts() {
 
 type IncomingConsult = {
   requestUuid: string;
+  offerId?: string;
   roomId: string;
   petName: string;
   symptoms: string;
@@ -36,18 +37,40 @@ function methodLabel(method: string) {
 
 export function ConsultAlerts({ children }: { children: ReactNode }) {
   const router = useRouter();
+  const pathname = usePathname();
   const [items, setItems] = useState<IncomingConsult[]>([]);
   const [visible, setVisible] = useState(false);
   const [peek, setPeek] = useState(false);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState('');
+  const handled = useRef(new Set<string>());
+  const hold = useRef(false);
+  const inSessionRef = useRef(false);
+  inSessionRef.current = pathname.startsWith('/live/session');
+
+  useEffect(() => {
+    if (!inSessionRef.current) hold.current = false;
+  }, [pathname]);
 
   useEffect(() => {
     let cancelled = false;
     let ticket = 0;
+    let latestApplied = 0;
+    let inflight = false;
     const apply = (rows: IncomingConsult[]) => {
-      setItems(rows);
-      if (rows.length > 0) {
+      const seen = new Set<string>();
+      const next = rows.filter((row) => {
+        if (!row.requestUuid || handled.current.has(row.requestUuid) || seen.has(row.requestUuid)) return false;
+        seen.add(row.requestUuid);
+        return true;
+      });
+      if (hold.current || inSessionRef.current) {
+        setItems([]);
+        setVisible(false);
+        return;
+      }
+      setItems(next);
+      if (next.length > 0) {
         setPeek(false);
         setVisible(true);
       } else {
@@ -55,6 +78,8 @@ export function ConsultAlerts({ children }: { children: ReactNode }) {
       }
     };
     const pull = () => {
+      if (inflight) return;
+      inflight = true;
       const mine = ++ticket;
       void fetch('/api/consult/incoming/snapshot', { cache: 'no-store' })
         .then(async (response) => {
@@ -62,10 +87,14 @@ export function ConsultAlerts({ children }: { children: ReactNode }) {
           return (await response.json()) as { items?: IncomingConsult[] };
         })
         .then((body) => {
-          if (cancelled || mine !== ticket || !body) return;
+          if (cancelled || mine < latestApplied || !body) return;
+          latestApplied = mine;
           apply(Array.isArray(body.items) ? body.items : []);
         })
-        .catch(() => undefined);
+        .catch(() => undefined)
+        .finally(() => {
+          inflight = false;
+        });
     };
     const source = new EventSource('/api/consult/incoming');
     source.onmessage = () => pull();
@@ -89,12 +118,21 @@ export function ConsultAlerts({ children }: { children: ReactNode }) {
     if (!current || busy) return;
     setBusy(true);
     setNote('');
-    const body = await acceptWaitingConsult(current.requestUuid);
+    const body = await acceptWaitingConsult(current.requestUuid, current.offerId ?? '');
     setBusy(false);
     if (!body.ok) {
-      setNote(body.message || '이미 처리된 상담 요청입니다.');
+      const duplicate = body.message.includes('이미 수락');
+      if (duplicate) {
+        handled.current.add(current.requestUuid);
+        setItems((list) => list.filter((item) => item.requestUuid !== current.requestUuid));
+        setVisible(false);
+      }
+      setNote(duplicate ? '' : body.message || '이미 처리된 상담 요청입니다.');
       return;
     }
+    handled.current.add(current.requestUuid);
+    hold.current = true;
+    setItems((list) => list.filter((item) => item.requestUuid !== current.requestUuid));
     setVisible(false);
     const mode = SESSION_MODE.has(current.method) ? current.method : 'chat';
     router.push(
@@ -106,12 +144,13 @@ export function ConsultAlerts({ children }: { children: ReactNode }) {
     if (!current || busy) return;
     setBusy(true);
     setNote('');
-    const body = await rejectWaitingConsult(current.requestUuid);
+    const body = await rejectWaitingConsult(current.requestUuid, current.offerId ?? '');
     setBusy(false);
     if (!body.ok) {
       setNote(body.message || '상담 요청을 거절하지 못했습니다.');
       return;
     }
+    handled.current.add(current.requestUuid);
     setItems((list) => list.filter((item) => item.requestUuid !== current.requestUuid));
     setVisible(false);
   }
@@ -119,8 +158,9 @@ export function ConsultAlerts({ children }: { children: ReactNode }) {
   return (
     <ConsultAlertContext.Provider
       value={{
-        count: items.length,
+        count: hold.current || pathname.startsWith('/live/session') ? 0 : items.length,
         open: () => {
+          if (hold.current || inSessionRef.current) return;
           if (items.length > 0) setVisible(true);
           else setPeek(true);
         },

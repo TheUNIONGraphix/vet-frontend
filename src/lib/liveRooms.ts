@@ -1,3 +1,10 @@
+import {
+  addNativeMessage,
+  endNativeRoom,
+  findNativeRoomById,
+  findNativeRoomByRequest,
+  listNativeMessages,
+} from '@/lib/consultMongo';
 import { vetPrisma } from '@/lib/prisma';
 
 const clock = new Intl.DateTimeFormat('ko-KR', {
@@ -23,11 +30,13 @@ export async function resolveLiveRoomId(value: string) {
       where: { requestUuid: value },
       select: { id: true, status: true },
     });
-    if (!room || room.status === 'cancelled') return '';
-    return room.id;
+    if (room && room.status !== 'cancelled') return room.id;
   } catch {
-    return '';
+    // Prisma가 저장소에 닿지 못하면 아래 드라이버로 같은 방을 찾는다.
   }
+  const native = await findNativeRoomByRequest(value).catch(() => null);
+  if (!native || native.status === 'cancelled') return '';
+  return native.id;
 }
 
 const consultedAt = new Intl.DateTimeFormat('ko-KR', {
@@ -96,10 +105,13 @@ export async function listLiveRooms(status: 'open' | 'ended') {
 }
 
 export async function readLiveFeed(roomId: string) {
-  const room = await vetPrisma.consultRoom.findUnique({
-    where: { id: roomId },
-    select: { status: true },
-  });
+  const room =
+    (await vetPrisma.consultRoom
+      .findUnique({
+        where: { id: roomId },
+        select: { status: true },
+      })
+      .catch(() => null)) ?? (await findNativeRoomById(roomId).catch(() => null));
   return {
     messages: room?.status === 'cancelled' ? [] : await listLiveMessages(roomId),
     ended: room?.status === 'ended',
@@ -107,49 +119,76 @@ export async function readLiveFeed(roomId: string) {
   };
 }
 
-export async function listLiveMessages(roomId: string) {
-  const messages = await vetPrisma.consultMessage.findMany({
-    where: { roomId },
-    orderBy: { createdAt: 'asc' },
-  });
-  return messages.map((message) => ({
+function viewLiveMessage(message: { id: string; sender: string; body: string; createdAt: Date }) {
+  return {
     id: message.id,
     from: message.sender === 'vet' ? ('vet' as const) : message.sender === 'system' ? ('system' as const) : ('guardian' as const),
     time: clock.format(message.createdAt),
     text: message.body,
-  }));
+  };
+}
+
+export async function listLiveMessages(roomId: string) {
+  try {
+    const messages = await vetPrisma.consultMessage.findMany({
+      where: { roomId },
+      orderBy: { createdAt: 'asc' },
+    });
+    return messages.map(viewLiveMessage);
+  } catch {
+    return (await listNativeMessages(roomId).catch(() => [])).map(viewLiveMessage);
+  }
 }
 
 export async function sendVetMessage(roomId: string, text: string) {
-  const room = await vetPrisma.consultRoom.findUnique({ where: { id: roomId } });
+  const room =
+    (await vetPrisma.consultRoom.findUnique({ where: { id: roomId } }).catch(() => null)) ??
+    (await findNativeRoomById(roomId).catch(() => null));
   if (!room || room.status !== 'open') {
-    return { ok: false as const, message: '진행 중인 상담이 없습니다.' };
+    const left = room?.status === 'ended' || room?.status === 'cancelled';
+    return {
+      ok: false as const,
+      message: left
+        ? '보호자가 상담창을 닫아 메시지를 보낼 수 없습니다.'
+        : '진행 중인 상담이 없습니다.',
+    };
   }
-  await vetPrisma.consultMessage.create({
-    data: { roomId, sender: 'vet', body: text },
-  });
+  try {
+    await vetPrisma.consultMessage.create({
+      data: { roomId, sender: 'vet', body: text },
+    });
+  } catch {
+    const saved = await addNativeMessage(roomId, 'vet', text).catch(() => false);
+    if (!saved) {
+      return { ok: false as const, message: '메시지를 보내지 못했습니다. 다시 시도해 주세요.' };
+    }
+  }
   return { ok: true as const, messages: await listLiveMessages(roomId) };
 }
 
 export async function endLiveRoom(roomId: string) {
-  const room = await vetPrisma.consultRoom.findUnique({
-    where: { id: roomId },
-    select: { status: true, requestUuid: true },
-  });
+  const room =
+    (await vetPrisma.consultRoom
+      .findUnique({
+        where: { id: roomId },
+        select: { status: true, requestUuid: true },
+      })
+      .catch(() => null)) ?? (await findNativeRoomById(roomId).catch(() => null));
   if (!room?.requestUuid) return null;
   if (room.status === 'ended' || room.status === 'cancelled') return room.requestUuid;
   if (room.status !== 'open') return null;
-  await vetPrisma.consultRoom.update({
-    where: { id: roomId },
-    data: { status: 'ended', endedAt: new Date() },
-  });
-  const saved = await vetPrisma.consultRoom.findUnique({
-    where: { id: roomId },
-    select: { status: true },
-  });
-  if (saved?.status !== 'ended') return null;
-  await vetPrisma.consultMessage.create({
-    data: { roomId, sender: 'system', body: '상대방이 상담을 종료했습니다.' },
-  });
+  try {
+    await vetPrisma.consultRoom.update({
+      where: { id: roomId },
+      data: { status: 'ended', endedAt: new Date() },
+    });
+    await vetPrisma.consultMessage.create({
+      data: { roomId, sender: 'system', body: '상대방이 상담을 종료했습니다.' },
+    });
+  } catch {
+    const ended = await endNativeRoom(roomId).catch(() => null);
+    if (ended?.status !== 'ended') return null;
+    await addNativeMessage(roomId, 'system', '상대방이 상담을 종료했습니다.').catch(() => false);
+  }
   return room.requestUuid;
 }
