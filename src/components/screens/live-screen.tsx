@@ -453,6 +453,7 @@ function ConsultChatPane({
 
   const leave = useRef(onBack);
   leave.current = onBack;
+  const closing = useRef(false);
   useEffect(() => {
     const source = new EventSource(`/api/consult/rooms/${encodeURIComponent(room.id)}/events`);
     source.onmessage = (event) => {
@@ -462,15 +463,11 @@ function ConsultChatPane({
       } catch {
         return;
       }
-      if (feed.cancelled) {
+      if ((feed.ended || feed.cancelled) && !endedLocally.current && !closing.current) {
+        closing.current = true;
         setProblem(PARTNER_LEFT);
         setEnded(true);
-        leave.current();
-        return;
-      }
-      if (feed.ended) {
-        if (!endedLocally.current) setProblem(PARTNER_LEFT);
-        setEnded(true);
+        window.setTimeout(() => leave.current(), 1400);
       }
       if (Array.isArray(feed.messages)) {
         if (Date.now() < holdFeed.current && feed.messages.length < messageCount.current) return;
@@ -506,14 +503,15 @@ function ConsultChatPane({
   }
 
   async function finish() {
+    endedLocally.current = true;
     const result = await closeConsult(room.id);
     if (!result.ok) {
+      endedLocally.current = false;
       setModal(null);
       onFailed(result.message || '상담을 종료하지 못했습니다.');
       return;
     }
     onEnded(room.id);
-    endedLocally.current = true;
     setProblem('');
     setEnded(true);
     setChannel('chat');
@@ -591,7 +589,7 @@ type SessionChannel = 'video' | 'chat' | 'voice';
 type Modal = 'end' | 'extend-wait' | 'extend' | 'guardian' | null;
 type LogMessage = { id: string; from: 'guardian' | 'vet' | 'system'; time: string; text: string; pending?: boolean };
 
-const PARTNER_LEFT = '보호자가 상담창을 닫아 메시지를 보낼 수 없습니다.';
+const PARTNER_LEFT = '보호자가 상담을 종료했습니다.';
 
 function mergeFeed(incoming: LogMessage[], current: LogMessage[]) {
   const delivered = new Set(incoming.map((item) => `${item.from}\n${item.text}`));
@@ -639,9 +637,10 @@ export function SessionScreen({ mode, name = '반려동물', roomId = '' }: { mo
       } catch {
         return;
       }
-      if (feed.ended || feed.cancelled) {
-        if (!endedLocally.current) setProblem(PARTNER_LEFT);
+      if ((feed.ended || feed.cancelled) && !endedLocally.current) {
+        setProblem('');
         setClosed(true);
+        setModal('guardian');
       }
       if (Array.isArray(feed.messages)) {
         if (Date.now() < holdFeed.current && feed.messages.length < messageCount.current) return;
@@ -677,14 +676,22 @@ export function SessionScreen({ mode, name = '반려동물', roomId = '' }: { mo
     return true;
   }
 
+  useEffect(() => {
+    if (modal !== 'guardian') return;
+    const timer = window.setTimeout(() => router.push('/live'), 1400);
+    return () => window.clearTimeout(timer);
+  }, [modal, router]);
+
   async function finish() {
     if (!roomId) {
       setProblem('상담 방을 찾지 못했습니다.');
       setModal(null);
       return;
     }
+    endedLocally.current = true;
     const result = await closeConsult(roomId);
     if (!result.ok) {
+      endedLocally.current = false;
       setProblem(result.message || '상담을 종료하지 못했습니다.');
       setModal(null);
       return;
@@ -698,7 +705,12 @@ export function SessionScreen({ mode, name = '반려동물', roomId = '' }: { mo
 
   const dialog = modal ? (
     <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#1c1416]/75 px-6">
-      <button type="button" className="absolute inset-0" aria-label="닫기" onClick={() => setModal(null)} />
+      <button
+        type="button"
+        className="absolute inset-0"
+        aria-label="닫기"
+        onClick={() => (modal === 'guardian' ? router.push('/live') : setModal(null))}
+      />
       <div className="relative z-10 w-full max-w-[342px] rounded-[28px] bg-white p-5">
         {modal === 'extend-wait' ? (
           <p className="text-sm leading-[22px] text-[#352c32]">
@@ -710,7 +722,9 @@ export function SessionScreen({ mode, name = '반려동물', roomId = '' }: { mo
           <p className="text-base leading-6 font-bold text-[#352c32]">상담자가 상담연장을 요청합니다. 연장하시겠습니까?</p>
         ) : null}
         {modal === 'guardian' ? (
-          <p className="text-base leading-6 font-bold text-[#352c32]">보호자 요청에 의해 상담이 종료되었습니다.</p>
+          <p role="status" className="text-base leading-6 font-bold text-[#352c32]">
+            보호자가 상담을 종료했습니다.
+          </p>
         ) : null}
         <div className="mt-4 flex gap-2">
           {modal === 'guardian' || modal === 'extend-wait' ? (
