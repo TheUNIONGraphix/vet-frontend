@@ -1,5 +1,10 @@
+import { setDefaultResultOrder } from 'node:dns';
+import { setDefaultAutoSelectFamily } from 'node:net';
 import { cache } from 'react';
 import { MongoClient } from 'mongodb';
+
+setDefaultResultOrder('ipv4first');
+setDefaultAutoSelectFamily(false);
 import type { RowDataPacket } from 'mysql2';
 import { getClinicPool, loadVetWorkplace, type HospitalHour } from '@/lib/clinicProfile';
 import { vetPrisma } from '@/lib/prisma';
@@ -62,7 +67,12 @@ async function dashboardDb() {
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error('DATABASE_URL');
   if (!dashMongo.vetDashMongo) {
-    dashMongo.vetDashMongo = new MongoClient(url, { serverSelectionTimeoutMS: 8000 });
+    dashMongo.vetDashMongo = new MongoClient(url, {
+      serverSelectionTimeoutMS: 8000,
+      autoSelectFamily: false,
+      family: 4,
+      tls: true,
+    });
   }
   await dashMongo.vetDashMongo.connect();
   return dashMongo.vetDashMongo.db();

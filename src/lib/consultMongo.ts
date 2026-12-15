@@ -1,26 +1,9 @@
 import { setDefaultResultOrder } from 'node:dns';
-import net, { setDefaultAutoSelectFamily } from 'node:net';
-import tls from 'node:tls';
+import { setDefaultAutoSelectFamily } from 'node:net';
 import { MongoClient, ObjectId, type Document, type MongoClientOptions } from 'mongodb';
 
 setDefaultResultOrder('ipv4first');
 setDefaultAutoSelectFamily(false);
-
-const tlsConnect = tls.connect.bind(tls);
-tls.connect = ((options: tls.ConnectionOptions, callback?: () => void) => {
-  const host = options && typeof options.host === 'string' ? options.host : '';
-  if (!host.endsWith('.mongodb.net') || options.socket) {
-    return callback ? tlsConnect(options, callback) : tlsConnect(options);
-  }
-  const tcp = net.connect({
-    host,
-    port: typeof options.port === 'number' ? options.port : 27017,
-    family: 4,
-    autoSelectFamily: false,
-  });
-  const secure = { ...options, socket: tcp, servername: options.servername || host };
-  return callback ? tlsConnect(secure, callback) : tlsConnect(secure);
-}) as typeof tls.connect;
 
 const globalMongo = globalThis as typeof globalThis & { vetConsultMongo?: MongoClient };
 
