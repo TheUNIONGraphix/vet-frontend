@@ -8,8 +8,26 @@ const clock = new Intl.DateTimeFormat('ko-KR', {
 
 const roomIdPattern = /^[a-f0-9]{24}$/i;
 
+const requestUuidPattern =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
 export function isRoomId(value: string) {
   return roomIdPattern.test(value);
+}
+
+export async function resolveLiveRoomId(value: string) {
+  if (isRoomId(value)) return value;
+  if (!requestUuidPattern.test(value)) return '';
+  try {
+    const room = await vetPrisma.consultRoom.findUnique({
+      where: { requestUuid: value },
+      select: { id: true, status: true },
+    });
+    if (!room || room.status === 'cancelled') return '';
+    return room.id;
+  } catch {
+    return '';
+  }
 }
 
 const consultedAt = new Intl.DateTimeFormat('ko-KR', {
@@ -96,7 +114,7 @@ export async function listLiveMessages(roomId: string) {
   });
   return messages.map((message) => ({
     id: message.id,
-    from: message.sender === 'vet' ? ('vet' as const) : ('guardian' as const),
+    from: message.sender === 'vet' ? ('vet' as const) : message.sender === 'system' ? ('system' as const) : ('guardian' as const),
     time: clock.format(message.createdAt),
     text: message.body,
   }));
@@ -114,8 +132,24 @@ export async function sendVetMessage(roomId: string, text: string) {
 }
 
 export async function endLiveRoom(roomId: string) {
-  await vetPrisma.consultRoom.updateMany({
-    where: { id: roomId, status: 'open' },
+  const room = await vetPrisma.consultRoom.findUnique({
+    where: { id: roomId },
+    select: { status: true },
+  });
+  if (!room) return false;
+  if (room.status === 'ended' || room.status === 'cancelled') return true;
+  if (room.status !== 'open') return false;
+  await vetPrisma.consultRoom.update({
+    where: { id: roomId },
     data: { status: 'ended', endedAt: new Date() },
   });
+  const saved = await vetPrisma.consultRoom.findUnique({
+    where: { id: roomId },
+    select: { status: true },
+  });
+  if (saved?.status !== 'ended') return false;
+  await vetPrisma.consultMessage.create({
+    data: { roomId, sender: 'system', body: '상대방이 상담을 종료했습니다.' },
+  });
+  return true;
 }

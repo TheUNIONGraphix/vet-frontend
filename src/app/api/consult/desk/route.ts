@@ -20,7 +20,7 @@ export async function GET(request: Request) {
   let unwatch = async () => {};
   let closed = false;
   let pending: ConsultMatchNotice | null = null;
-  let queued = false;
+  let ticket = 0;
 
   const stream = new ReadableStream({
     start(controller) {
@@ -34,15 +34,14 @@ export async function GET(request: Request) {
       };
       const publish = (notice?: ConsultMatchNotice) => {
         if (notice) pending = notice;
-        if (queued || closed) return;
-        queued = true;
+        if (closed) return;
+        const mine = ++ticket;
+        const event = pending;
+        pending = null;
         queueMicrotask(() => {
-          queued = false;
-          const event = pending;
-          pending = null;
           void readConsultDesk()
             .then((desk) => {
-              if (!desk) return;
+              if (mine !== ticket || closed || !desk) return;
               write(`data: ${JSON.stringify({ ...desk, notice: event ?? undefined })}\n\n`);
             })
             .catch(() => undefined);
