@@ -46,6 +46,17 @@ export function photoUrl(mediaId: string) {
   return `${gatewayBase()}/media-service/api/media/${encodeURIComponent(id)}/file`;
 }
 
+function workplaceRecord(body: unknown) {
+  if (!body || typeof body !== 'object') return null;
+  const record = body as Record<string, unknown>;
+  if (typeof record.name === 'string') return record;
+  const data = record.data;
+  if (data && typeof data === 'object' && typeof (data as Record<string, unknown>).name === 'string') {
+    return data as Record<string, unknown>;
+  }
+  return null;
+}
+
 function text(value: unknown) {
   return typeof value === 'string' ? value.trim() : value == null ? '' : String(value).trim();
 }
@@ -69,9 +80,81 @@ async function connect() {
   });
 }
 
-export async function loadVetWorkplace(accountId: string): Promise<
-  { ok: true; profile: VetWorkplace | null } | { ok: false; message: string }
-> {
+type RemoteWorkplace = {
+  name?: string;
+  major?: string;
+  specialty?: string;
+  licenseNo?: string;
+  status?: string;
+  available?: boolean;
+  hospital?: {
+    name?: string;
+    address?: string;
+    tel?: string;
+    area?: string;
+    logoUrl?: string;
+    hours?: HospitalHour[];
+  } | null;
+};
+
+async function loadRemoteWorkplace(
+  accessToken: string,
+): Promise<{ ok: true; profile: VetWorkplace | null } | { ok: false; message: string } | null> {
+  let response: Response;
+  try {
+    response = await fetch(`${gatewayBase()}/clinic-service/api/clinic/veterinarians/me`, {
+      headers: { Accept: 'application/json', Authorization: `Bearer ${accessToken}` },
+      cache: 'no-store',
+    });
+  } catch {
+    return null;
+  }
+  const body: unknown = await response.json().catch(() => null);
+  const record = workplaceRecord(body);
+  const code = body && typeof body === 'object' ? (body as { code?: unknown }).code : undefined;
+  if (response.status === 404 && code === 'VET_NOT_FOUND') {
+    return { ok: true, profile: null };
+  }
+  if (!response.ok || !record) return null;
+  const remote = record as RemoteWorkplace;
+  const hospital = remote.hospital;
+  return {
+    ok: true,
+    profile: {
+      name: text(remote.name),
+      major: text(remote.major),
+      specialty: text(remote.specialty),
+      licenseNo: text(remote.licenseNo),
+      status: text(remote.status),
+      available: remote.available === true,
+      photoUrl: '',
+      hospital: hospital && text(hospital.name)
+        ? {
+            name: text(hospital.name),
+            address: text(hospital.address),
+            tel: text(hospital.tel),
+            area: text(hospital.area),
+            logoUrl: text(hospital.logoUrl),
+            hours: Array.isArray(hospital.hours) ? hospital.hours : [],
+          }
+        : null,
+    },
+  };
+}
+
+export async function loadVetWorkplace(
+  accountId: string,
+  accessToken = '',
+): Promise<{ ok: true; profile: VetWorkplace | null } | { ok: false; message: string }> {
+  if (accessToken) {
+    const remote = await loadRemoteWorkplace(accessToken);
+    if (remote) {
+      if (remote.ok && remote.profile) {
+        remote.profile.photoUrl = photoUrl(await readPhotoMediaId(accountId));
+      }
+      return remote;
+    }
+  }
   const connection = await connect();
   if (!connection) {
     return { ok: false, message: '병원 데이터베이스에 연결할 설정이 없습니다.' };
@@ -174,10 +257,44 @@ export async function saveVetPhoto(accountId: string, mediaId: string) {
   }
 }
 
+async function saveRemoteWorkplace(
+  accessToken: string,
+  input: { name: string; major: string; specialty: string },
+) {
+  let response: Response;
+  try {
+    response = await fetch(`${gatewayBase()}/clinic-service/api/clinic/veterinarians/me`, {
+      method: 'PUT',
+      headers: {
+        Accept: 'application/json',
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(input),
+      cache: 'no-store',
+    });
+  } catch {
+    return null;
+  }
+  const body: unknown = await response.json().catch(() => null);
+  const record = body && typeof body === 'object' ? (body as Record<string, unknown>) : null;
+  if (response.status === 404 && record?.code === 'VET_NOT_FOUND') {
+    return { ok: false as const, message: '수정할 수의사 정보가 없습니다.' };
+  }
+  if (response.status === 404) return null;
+  if (!response.ok) return { ok: false as const, message: '수의사 정보를 저장하지 못했습니다.' };
+  return { ok: true as const };
+}
+
 export async function saveVetWorkplace(
   accountId: string,
   input: { name: string; major: string; specialty: string },
+  accessToken = '',
 ) {
+  if (accessToken) {
+    const remote = await saveRemoteWorkplace(accessToken, input);
+    if (remote) return remote;
+  }
   const connection = await connect();
   if (!connection) return { ok: false as const, message: '병원 데이터베이스에 연결할 설정이 없습니다.' };
   try {

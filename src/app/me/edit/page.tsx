@@ -6,7 +6,7 @@ import { readVetActor } from '@/lib/vetActor';
 
 export default async function Page() {
   const actor = await readVetActor();
-  const loaded = actor ? await loadVetWorkplace(actor.accountId) : null;
+  const loaded = actor ? await loadVetWorkplace(actor.accountId, actor.accessToken) : null;
   if (!actor || !loaded || !loaded.ok || !loaded.profile) {
     return (
       <Screen tab="me">

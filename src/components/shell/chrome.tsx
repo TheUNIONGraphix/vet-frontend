@@ -6,6 +6,7 @@ import { usePathname, useRouter } from 'next/navigation';
 import { signOut } from 'next-auth/react';
 import { Bell, CalendarDays, Check, ChevronLeft, Home, MessageCircle, Stethoscope, UserRound } from 'lucide-react';
 import { useConsultAlerts } from '@/components/shell/consult-alert';
+import { profileCaption, useWorkspaceProfile } from '@/components/shell/vet-profile';
 
 export type VetTab = 'home' | 'schedule' | 'live' | 'community' | 'me';
 
@@ -69,46 +70,80 @@ export function ScreenHeader({
 }) {
   const router = useRouter();
   const alerts = useConsultAlerts();
+  const profile = useWorkspaceProfile();
   const count = alerts?.count ?? 0;
+  const caption = profile ? profileCaption(profile) : '';
   return (
     <header
-      className={`sticky top-0 z-20 flex h-12 shrink-0 items-center gap-2 bg-[#faf6f2] ${
-        wide ? 'px-6 lg:px-10' : 'px-4 md:px-6'
-      }`}
+      className={`sticky top-0 z-20 shrink-0 bg-[#faf6f2] ${wide ? 'px-6 lg:px-10' : 'px-4 md:px-6'}`}
     >
-      {back ? (
-        <button
-          type="button"
-          aria-label="뒤로가기"
-          onClick={() => router.back()}
-          className="flex size-11 shrink-0 items-center justify-center"
-        >
-          <ChevronLeft size={24} />
-        </button>
-      ) : (
-        <span className="size-11 shrink-0" />
-      )}
-      <h1 className="min-w-0 flex-1 text-center text-sm leading-[22px] font-medium text-[#4e3b3d]">
-        {title}
-      </h1>
-      {alerts ? (
-        <button
-          type="button"
-          aria-label={count > 0 ? `알림 ${count}건` : '알림'}
-          onClick={alerts.open}
-          className="relative flex size-11 shrink-0 items-center justify-center"
-        >
-          <Bell size={22} />
-          {count > 0 ? (
-            <span className="absolute top-1 right-1 flex min-w-4 items-center justify-center rounded-full bg-[#c4513a] px-1 text-[10px] leading-4 font-bold text-white">
-              {count > 9 ? '9+' : count}
+      <div className="flex min-h-12 items-center gap-2">
+        {back ? (
+          <button
+            type="button"
+            aria-label="뒤로가기"
+            onClick={() => router.back()}
+            className="flex size-11 shrink-0 items-center justify-center"
+          >
+            <ChevronLeft size={24} />
+          </button>
+        ) : profile ? null : (
+          <span className="size-11 shrink-0" />
+        )}
+        {profile ? (
+          <Link href="/me" className="flex min-w-0 flex-1 items-center gap-2.5 py-2 text-left">
+            <HeaderAvatar name={profile.name} photoUrl={profile.photoUrl} />
+            <span className="min-w-0">
+              <span className="block truncate text-sm leading-5 font-bold text-[#4e3b3d]">{profile.name}</span>
+              {caption ? (
+                <span className="block truncate text-xs leading-4 text-[#8d7266]">{caption}</span>
+              ) : null}
             </span>
-          ) : null}
-        </button>
-      ) : (
-        <p className="shrink-0 text-[22px] leading-none font-bold text-[#4e3b3d]">PawInTalk</p>
-      )}
+          </Link>
+        ) : (
+          <h1 className="min-w-0 flex-1 text-center text-sm leading-[22px] font-medium text-[#4e3b3d]">
+            {title}
+          </h1>
+        )}
+        {alerts ? (
+          <button
+            type="button"
+            aria-label={count > 0 ? `알림 ${count}건` : '알림'}
+            onClick={alerts.open}
+            className="relative flex size-11 shrink-0 items-center justify-center"
+          >
+            <Bell size={22} />
+            {count > 0 ? (
+              <span className="absolute top-1 right-1 flex min-w-4 items-center justify-center rounded-full bg-[#c4513a] px-1 text-[10px] leading-4 font-bold text-white">
+                {count > 9 ? '9+' : count}
+              </span>
+            ) : null}
+          </button>
+        ) : (
+          <p className="shrink-0 text-[22px] leading-none font-bold text-[#4e3b3d]">PawInTalk</p>
+        )}
+      </div>
+      {profile ? (
+        <h1 className={back ? 'pb-2 text-center text-sm leading-[22px] font-medium text-[#4e3b3d]' : 'sr-only'}>
+          {title}
+        </h1>
+      ) : null}
     </header>
+  );
+}
+
+function HeaderAvatar({ name, photoUrl }: { name: string; photoUrl: string }) {
+  if (photoUrl) {
+    return (
+      // Profile photos come from the media service.
+      // eslint-disable-next-line @next/next/no-img-element
+      <img src={photoUrl} alt="" className="size-9 shrink-0 rounded-full object-cover" />
+    );
+  }
+  return (
+    <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-[#77565e] text-sm font-bold text-white">
+      {name.slice(0, 1) || '수'}
+    </span>
   );
 }
 

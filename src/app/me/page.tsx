@@ -12,7 +12,7 @@ export default async function Page({
   if (!actor) {
     return <MeScreen profile={null} message="로그인 정보를 확인하지 못했습니다." />;
   }
-  const loaded = await loadVetWorkplace(actor.accountId);
+  const loaded = await loadVetWorkplace(actor.accountId, actor.accessToken);
   if (!loaded.ok) return <MeScreen profile={null} message={loaded.message} />;
   return <MeScreen profile={loaded.profile} saved={query.saved === '1'} />;
 }

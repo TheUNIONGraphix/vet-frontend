@@ -31,7 +31,7 @@ export async function saveVetProfile(
     const stored = await saveVetPhoto(actor.accountId, uploaded.mediaId);
     if (!stored.ok) return { message: stored.message };
   }
-  const saved = await saveVetWorkplace(actor.accountId, { name, major, specialty });
+  const saved = await saveVetWorkplace(actor.accountId, { name, major, specialty }, actor.accessToken);
   if (!saved.ok) return { message: saved.message };
   redirect('/me?saved=1');
 }
