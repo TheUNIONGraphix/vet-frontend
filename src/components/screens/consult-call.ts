@@ -59,16 +59,30 @@ export function useConsultCall(roomId: string, role: 'caregiver' | 'vet', active
     const remote = new MediaStream();
     const pc = new RTCPeerConnection(ICE);
     const applied = new Set<string>();
+    let published = false;
+    const queued: RTCIceCandidateInit[] = [];
+    const publish = (candidate: RTCIceCandidateInit) => {
+      void sendSignal(roomId, { kind: 'candidate', candidate });
+    };
+    const flush = () => {
+      published = true;
+      queued.splice(0).forEach(publish);
+    };
     pc.ontrack = (event) => {
       const tracks = event.streams[0]?.getTracks() ?? [event.track];
       tracks.forEach((track) => {
         if (!remote.getTracks().includes(track)) remote.addTrack(track);
       });
-      if (!cancel) setRemoteStream(remote);
+      if (!cancel) setRemoteStream(new MediaStream(remote.getTracks()));
     };
     pc.onicecandidate = (event) => {
       if (!event.candidate) return;
-      void sendSignal(roomId, { kind: 'candidate', candidate: event.candidate.toJSON() });
+      const payload = event.candidate.toJSON();
+      if (!published) {
+        queued.push(payload);
+        return;
+      }
+      publish(payload);
     };
 
     const pull = async () => {
@@ -79,10 +93,11 @@ export function useConsultCall(roomId: string, role: 'caregiver' | 'vet', active
       }
       if (role === 'vet' && signal.offer?.sdp && !pc.currentRemoteDescription) {
         await pc.setRemoteDescription(signal.offer).catch(() => undefined);
-        if (!pc.localDescription) {
+        if (!pc.localDescription && pc.remoteDescription) {
           const answer = await pc.createAnswer();
           await pc.setLocalDescription(answer);
           await sendSignal(roomId, { kind: 'answer', description: pc.localDescription });
+          flush();
         }
       }
       const incoming = role === 'caregiver' ? signal.vetCandidates : signal.caregiverCandidates;
@@ -95,22 +110,31 @@ export function useConsultCall(roomId: string, role: 'caregiver' | 'vet', active
     };
 
     void (async () => {
-      const media = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
-      if (cancel) {
-        media.getTracks().forEach((track) => track.stop());
-        return;
+      try {
+        const media = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
+        if (cancel) {
+          media.getTracks().forEach((track) => track.stop());
+          return;
+        }
+        setLocalStream(media);
+        media.getTracks().forEach((track) => pc.addTrack(track, media));
+      } catch {
+        if (pc.getTransceivers().length === 0) {
+          pc.addTransceiver('video', { direction: 'recvonly' });
+          pc.addTransceiver('audio', { direction: 'recvonly' });
+        }
       }
-      setLocalStream(media);
-      media.getTracks().forEach((track) => pc.addTrack(track, media));
+      if (cancel) return;
       if (role === 'caregiver') {
         const offer = await pc.createOffer();
         await pc.setLocalDescription(offer);
         await sendSignal(roomId, { kind: 'offer', description: pc.localDescription });
+        flush();
       }
       if (cancel) return;
       await pull();
       timer = window.setInterval(() => {
-        void pull();
+        void pull().catch(() => undefined);
       }, 700);
     })().catch(() => undefined);
 
