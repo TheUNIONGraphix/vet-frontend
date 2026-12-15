@@ -80,6 +80,15 @@ export async function listRemoteOffers(accessToken: string): Promise<RemoteOffer
   return offers;
 }
 
+export async function releaseRemoteAssignment(accessToken: string, requestUuid: string) {
+  if (!accessToken || !UUID.test(requestUuid)) return;
+  await matchingFetch(
+    `/api/consultations/${encodeURIComponent(requestUuid)}/assignment-release`,
+    accessToken,
+    { method: 'POST' },
+  ).catch(() => undefined);
+}
+
 export async function acceptRemoteOffer(accessToken: string, requestUuid: string) {
   const offers = await listRemoteOffers(accessToken);
   const offer = offers.find((row) => row.requestUuid === requestUuid);

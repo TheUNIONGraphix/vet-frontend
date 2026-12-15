@@ -134,11 +134,11 @@ export async function sendVetMessage(roomId: string, text: string) {
 export async function endLiveRoom(roomId: string) {
   const room = await vetPrisma.consultRoom.findUnique({
     where: { id: roomId },
-    select: { status: true },
+    select: { status: true, requestUuid: true },
   });
-  if (!room) return false;
-  if (room.status === 'ended' || room.status === 'cancelled') return true;
-  if (room.status !== 'open') return false;
+  if (!room?.requestUuid) return null;
+  if (room.status === 'ended' || room.status === 'cancelled') return room.requestUuid;
+  if (room.status !== 'open') return null;
   await vetPrisma.consultRoom.update({
     where: { id: roomId },
     data: { status: 'ended', endedAt: new Date() },
@@ -147,9 +147,9 @@ export async function endLiveRoom(roomId: string) {
     where: { id: roomId },
     select: { status: true },
   });
-  if (saved?.status !== 'ended') return false;
+  if (saved?.status !== 'ended') return null;
   await vetPrisma.consultMessage.create({
     data: { roomId, sender: 'system', body: '상대방이 상담을 종료했습니다.' },
   });
-  return true;
+  return room.requestUuid;
 }
