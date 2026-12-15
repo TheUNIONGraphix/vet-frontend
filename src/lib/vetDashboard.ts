@@ -3,6 +3,7 @@ import { MongoClient } from 'mongodb';
 import type { RowDataPacket } from 'mysql2';
 import { getClinicPool, loadVetWorkplace, type HospitalHour } from '@/lib/clinicProfile';
 import { vetPrisma } from '@/lib/prisma';
+import { readServerEnv } from '@/lib/serverEnv';
 import { DAY_LABELS, type ReservationItem, type WeekPlan } from '@/lib/vetDashboardView';
 
 export type { ReservationItem, WeekPlan } from '@/lib/vetDashboardView';
@@ -173,7 +174,97 @@ async function clinicIdentity(accountId: string) {
   };
 }
 
-async function loadReservations(hospitalUuid: string) {
+function gatewayBase() {
+  return (readServerEnv('NEXT_PUBLIC_API_URL') || 'https://api.pawintalk.com').replace(/\/$/, '');
+}
+
+function payload(body: unknown) {
+  if (!body || typeof body !== 'object') return null;
+  const record = body as Record<string, unknown>;
+  const data = record.data;
+  if (data && typeof data === 'object') return data as Record<string, unknown>;
+  return record;
+}
+
+function timeText(value: unknown) {
+  if (Array.isArray(value) && value.length >= 2) {
+    const hour = Number(value[0]);
+    const minute = Number(value[1]);
+    if (Number.isFinite(hour) && Number.isFinite(minute)) {
+      return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+    }
+  }
+  return clock(value);
+}
+
+async function clinicJson(accessToken: string, path: string) {
+  const response = await fetch(`${gatewayBase()}${path}`, {
+    headers: { Accept: 'application/json', Authorization: `Bearer ${accessToken}` },
+    cache: 'no-store',
+    signal: AbortSignal.timeout(4000),
+  });
+  const body: unknown = await response.json().catch(() => null);
+  if (!response.ok) return null;
+  return payload(body);
+}
+
+function monthKey(offset: number) {
+  const shifted = new Date(Date.now() + 9 * 60 * 60 * 1000);
+  const date = new Date(Date.UTC(shifted.getUTCFullYear(), shifted.getUTCMonth() + offset, 1));
+  return { year: date.getUTCFullYear(), month: date.getUTCMonth() + 1 };
+}
+
+async function loadRemoteReservations(accessToken: string) {
+  const months = [monthKey(0), monthKey(1)];
+  const calendars = await Promise.all(
+    months.map((month) =>
+      clinicJson(
+        accessToken,
+        `/clinic-service/api/clinic/veterinarians/me/visit-reservations/calendar/monthly?year=${month.year}&month=${month.month}`,
+      ).catch(() => null),
+    ),
+  );
+  if (calendars.every((calendar) => !calendar)) return null;
+  const today = kstDateKey();
+  const dates = calendars
+    .flatMap((calendar) => (Array.isArray(calendar?.days) ? calendar.days : []))
+    .map((day) => {
+      const record = day && typeof day === 'object' ? (day as Record<string, unknown>) : {};
+      return { date: text(record.date).slice(0, 10), count: Number(record.count) || 0 };
+    })
+    .filter((day) => day.date >= today && day.count > 0)
+    .sort((left, right) => left.date.localeCompare(right.date))
+    .slice(0, 6);
+  const days = await Promise.all(
+    dates.map(async (day) => {
+      const body = await clinicJson(
+        accessToken,
+        `/clinic-service/api/clinic/veterinarians/me/visit-reservations/daily?date=${encodeURIComponent(day.date)}`,
+      ).catch(() => null);
+      const items = Array.isArray(body?.items) ? body.items : [];
+      return items.map((item) => {
+        const record = item && typeof item === 'object' ? (item as Record<string, unknown>) : {};
+        return {
+          id: text(record.reservationUuid) || `${day.date}-${timeText(record.slotStartTime)}`,
+          petName: '내원 예약',
+          breed: '',
+          subject: '',
+          memo: '',
+          status: text(record.reservationStatus),
+          date: day.date,
+          time: timeText(record.slotStartTime),
+        } satisfies ReservationItem;
+      });
+    }),
+  );
+  return { items: days.flat(), message: '' };
+}
+
+async function loadReservations(hospitalUuid: string, accessToken = '') {
+  if (accessToken) {
+    const remote = await loadRemoteReservations(accessToken).catch(() => null);
+    if (remote) return remote;
+  }
   const pool = getClinicPool();
   if (!pool || !hospitalUuid) return { items: [] as ReservationItem[], message: '' };
   const sql = `SELECT r.uuid, r.status, r.hoped_visit_date, r.hoped_start_time, r.symptom_memo,
@@ -339,9 +430,28 @@ async function loadReviews(accountId: string, vetUuid: string) {
   };
 }
 
-async function loadWeek(accountId: string, hours: HospitalHour[], savedWeek: boolean[] | null) {
+async function loadRemoteWeek(accessToken: string, hours: HospitalHour[]) {
+  const today = kstDateKey();
+  const body = await clinicJson(
+    accessToken,
+    `/clinic-service/api/clinic/veterinarians/me/days-off?from=${today}&to=${today}`,
+  ).catch(() => null);
+  if (!body || !Array.isArray(body.weekdayOffs)) return null;
+  const week = asWeek(null, hours);
+  body.weekdayOffs.forEach((value) => {
+    const day = Number(value);
+    if (day >= 1 && day <= 7) week[day - 1] = false;
+  });
+  return { week, weekSaved: false };
+}
+
+async function loadWeek(accountId: string, hours: HospitalHour[], savedWeek: boolean[] | null, accessToken = '') {
   void accountId;
   if (Array.isArray(savedWeek)) return { week: asWeek(savedWeek, hours), weekSaved: true };
+  if (accessToken) {
+    const remote = await loadRemoteWeek(accessToken, hours).catch(() => null);
+    if (remote) return remote;
+  }
   return { week: asWeek(null, hours), weekSaved: false };
 }
 
@@ -361,7 +471,7 @@ export const loadVetDashboard = cache(async function loadVetDashboard(
   const profile = workplace?.ok ? workplace.profile : null;
   const hours = hoursResult.length > 0 ? hoursResult : (profile?.hospital?.hours ?? []);
   const [reservations, comments, consults, reviews, week] = await Promise.all([
-    loadReservations(identity?.hospitalUuid ?? '').catch(() => ({
+    loadReservations(identity?.hospitalUuid ?? '', accessToken).catch(() => ({
       items: [] as ReservationItem[],
       message: '예약 일정을 불러오지 못했습니다.',
     })),
@@ -384,7 +494,7 @@ export const loadVetDashboard = cache(async function loadVetDashboard(
           items: [] as ReviewItem[],
         })
       : Promise.resolve({ total: 0, items: [] as ReviewItem[] }),
-    loadWeek(accountId, hours, savedWeek).catch(() => ({
+    loadWeek(accountId, hours, savedWeek, accessToken).catch(() => ({
       week: asWeek(savedWeek, hours),
       weekSaved: Array.isArray(savedWeek),
     })),
