@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
@@ -30,7 +30,7 @@ import {
   reportEndedConsult,
   sendConsultLine,
 } from '@/lib/liveActions';
-import { useConsultCall, useConsultMethod } from '@/components/screens/consult-call';
+import { publishConsultMethod, useConsultCall, useConsultMethod, useRemoteAudio } from '@/components/screens/consult-call';
 
 type WaitingRoom = {
   id: string;
@@ -440,6 +440,12 @@ function ConsultChatPane({
   const [ended, setEnded] = useState(room.status !== 'open');
   const [channel, setChannel] = useState<SessionChannel>('chat');
   const remoteMethod = useConsultMethod(room.id);
+  const preferred = useRef<SessionChannel | ''>('');
+  const chooseChannel = (next: SessionChannel) => {
+    preferred.current = next;
+    setChannel(next);
+    publishConsultMethod(room.id, next);
+  };
   const [modal, setModal] = useState<Modal>(null);
   const [problem, setProblem] = useState('');
   const elapsed = useSessionClock();
@@ -455,9 +461,10 @@ function ConsultChatPane({
 
   useEffect(() => {
     if (endedLocally.current) return;
-    if (remoteMethod === 'video' || remoteMethod === 'voice' || remoteMethod === 'chat') {
-      setChannel(remoteMethod);
-    }
+    if (remoteMethod !== 'video' && remoteMethod !== 'voice' && remoteMethod !== 'chat') return;
+    if (preferred.current && preferred.current !== remoteMethod) return;
+    preferred.current = '';
+    setChannel(remoteMethod);
   }, [remoteMethod]);
 
   const leave = useRef(onBack);
@@ -547,17 +554,18 @@ function ConsultChatPane({
           options={options}
           channel={channel}
           messages={messages}
-          onChannel={setChannel}
+          onChannel={chooseChannel}
           onSend={(text) => send(text)}
           onEnd={() => setModal('end')}
         />
       ) : channel === 'voice' ? (
         <VoiceDesk
+          roomId={room.id}
           name={room.petName}
           elapsed={elapsed}
           options={options}
           channel={channel}
-          onChannel={setChannel}
+          onChannel={chooseChannel}
           onEnd={() => setModal('end')}
         />
       ) : (
@@ -568,7 +576,7 @@ function ConsultChatPane({
           elapsed={elapsed}
           options={options}
           channel={channel}
-          onChannel={setChannel}
+          onChannel={chooseChannel}
           onEnd={() => setModal('end')}
           onExtendWait={() => undefined}
           onExtend={() => undefined}
@@ -628,6 +636,12 @@ export function SessionScreen({ mode, name = '반려동물', roomId = '' }: { mo
   const [modal, setModal] = useState<Modal>(null);
   const [channel, setChannel] = useState<SessionChannel>(mode === 'chat' || mode === 'thread' ? 'chat' : mode === 'voice' ? 'voice' : 'video');
   const remoteMethod = useConsultMethod(roomId);
+  const preferred = useRef<SessionChannel | ''>('');
+  const chooseChannel = (next: SessionChannel) => {
+    preferred.current = next;
+    setChannel(next);
+    publishConsultMethod(roomId, next);
+  };
   const [messages, setMessages] = useState<LogMessage[]>(roomId ? [] : SEED_MESSAGES);
   const [closed, setClosed] = useState(mode === 'thread');
   const [problem, setProblem] = useState('');
@@ -640,9 +654,10 @@ export function SessionScreen({ mode, name = '반려동물', roomId = '' }: { mo
 
   useEffect(() => {
     if (endedLocally.current) return;
-    if (remoteMethod === 'video' || remoteMethod === 'voice' || remoteMethod === 'chat') {
-      setChannel(remoteMethod);
-    }
+    if (remoteMethod !== 'video' && remoteMethod !== 'voice' && remoteMethod !== 'chat') return;
+    if (preferred.current && preferred.current !== remoteMethod) return;
+    preferred.current = '';
+    setChannel(remoteMethod);
   }, [remoteMethod]);
 
   useEffect(() => {
@@ -786,7 +801,7 @@ export function SessionScreen({ mode, name = '반려동물', roomId = '' }: { mo
             options={options}
             channel={channel}
             messages={messages}
-            onChannel={setChannel}
+            onChannel={chooseChannel}
             onSend={(text) => send(text)}
             onLeave={() => router.push('/live')}
             onEnd={() => setModal('end')}
@@ -796,11 +811,12 @@ export function SessionScreen({ mode, name = '반려동물', roomId = '' }: { mo
           />
         ) : channel === 'voice' ? (
           <VoiceDesk
+            roomId={roomId}
             name={name}
             elapsed={elapsed}
             options={options}
             channel={channel}
-            onChannel={setChannel}
+            onChannel={chooseChannel}
             onEnd={() => setModal('end')}
           />
         ) : (
@@ -810,7 +826,7 @@ export function SessionScreen({ mode, name = '반려동물', roomId = '' }: { mo
             elapsed={elapsed}
             options={options}
             channel={channel}
-            onChannel={setChannel}
+            onChannel={chooseChannel}
             onEnd={() => setModal('end')}
             onExtendWait={() => setModal('extend-wait')}
             onExtend={() => setModal('extend')}
@@ -899,6 +915,7 @@ function VetActions({
 }
 
 function VoiceDesk({
+  roomId = '',
   name,
   elapsed,
   options,
@@ -906,6 +923,7 @@ function VoiceDesk({
   onChannel,
   onEnd,
 }: {
+  roomId?: string;
   name: string;
   elapsed: string;
   options: { id: SessionChannel; label: string }[];
@@ -914,8 +932,17 @@ function VoiceDesk({
   onEnd: () => void;
 }) {
   const [micOn, setMicOn] = useState(true);
+  const call = useConsultCall(roomId, 'vet', roomId ? 'voice' : '');
+  const remoteAudio = useRemoteAudio(call.remoteStream);
+  const heard = Boolean(call.remoteStream?.getAudioTracks().length);
+  useEffect(() => {
+    call.localStream?.getAudioTracks().forEach((track) => {
+      track.enabled = micOn;
+    });
+  }, [call.localStream, micOn]);
   return (
     <div className="flex min-h-0 flex-1 flex-col">
+      <audio ref={remoteAudio} autoPlay />
       <div className="flex min-h-0 flex-1 flex-col gap-2 px-5 pt-2 pb-3">
         <MethodSwitch options={options} channel={channel} onChannel={onChannel} />
         <div className="flex min-h-[240px] flex-1 flex-col items-center justify-center gap-3 rounded-[20px] bg-[#352c32] text-white">
@@ -923,6 +950,7 @@ function VoiceDesk({
             {micOn ? <Mic aria-hidden /> : <MicOff aria-hidden />}
           </span>
           <p className="text-sm font-medium">음성 상담 · {name}</p>
+          <p className="text-xs text-white/80">{heard ? '보호자 음성이 연결되었습니다' : '보호자 음성을 연결하는 중'}</p>
           <SessionElapsed elapsed={elapsed} tone="dark" />
           <button
             type="button"
@@ -972,7 +1000,8 @@ function VideoDesk({
   const [micOn, setMicOn] = useState(true);
   const [videoOn, setVideoOn] = useState(true);
   const [fullscreen, setFullscreen] = useState(false);
-  const call = useConsultCall(roomId, 'vet', Boolean(roomId));
+  const call = useConsultCall(roomId, 'vet', roomId ? 'video' : '');
+  const remoteAudio = useRemoteAudio(call.remoteStream);
   useEffect(() => {
     const media = call.localStream;
     if (!media) return;
@@ -990,6 +1019,7 @@ function VideoDesk({
       micOn={micOn}
       videoOn={videoOn}
       localStream={call.localStream}
+      remoteAudio={remoteAudio}
       remoteStream={call.remoteStream}
       fullscreen={fullscreen}
       onMic={() => setMicOn((value) => !value)}
@@ -1028,6 +1058,7 @@ function VideoStage({
   elapsed,
   micOn,
   videoOn,
+  remoteAudio,
   localStream,
   remoteStream,
   fullscreen,
@@ -1040,6 +1071,7 @@ function VideoStage({
   elapsed: string;
   micOn: boolean;
   videoOn: boolean;
+  remoteAudio: RefObject<HTMLAudioElement | null>;
   localStream: MediaStream | null;
   remoteStream: MediaStream | null;
   fullscreen: boolean;
@@ -1054,11 +1086,8 @@ function VideoStage({
     const element = remoteVideo.current;
     if (!element || !remoteStream || element.srcObject === remoteStream) return;
     element.srcObject = remoteStream;
-    element.muted = false;
-    void element.play().catch(() => {
-      element.muted = true;
-      void element.play().catch(() => undefined);
-    });
+    element.muted = true;
+    void element.play().catch(() => undefined);
   }, [remoteStream]);
   useEffect(() => {
     const element = localVideo.current;
@@ -1077,9 +1106,11 @@ function VideoStage({
       }
     >
       <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_42%,#5c4a52_0%,#352c32_62%)]" />
+      <audio ref={remoteAudio} autoPlay />
       <video
         ref={remoteVideo}
         autoPlay
+        muted
         playsInline
         aria-label={`${name} 카메라`}
         className={`absolute inset-0 h-full w-full object-cover ${remoteReady ? '' : 'hidden'}`}

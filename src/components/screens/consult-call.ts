@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 
 type CallDescription = { type: 'offer' | 'answer'; sdp: string };
 type CallIce = { candidate: string; sdpMid: string | null; sdpMLineIndex: number | null };
@@ -28,6 +28,34 @@ async function sendSignal(roomId: string, body: unknown) {
   }).catch(() => undefined);
 }
 
+export function publishConsultMethod(roomId: string, method: 'voice' | 'video' | 'chat') {
+  if (!roomId) return;
+  void sendSignal(roomId, { kind: 'method', method });
+}
+
+export function useRemoteAudio(stream: MediaStream | null) {
+  const ref = useRef<HTMLAudioElement>(null);
+  useEffect(() => {
+    const element = ref.current;
+    if (!element) return;
+    if (!stream) {
+      element.srcObject = null;
+      return;
+    }
+    if (element.srcObject !== stream) element.srcObject = stream;
+    let remove = () => undefined;
+    void element.play().catch(() => {
+      const unlock = () => {
+        void element.play().catch(() => undefined);
+      };
+      window.addEventListener('pointerdown', unlock, { once: true });
+      remove = () => window.removeEventListener('pointerdown', unlock);
+    });
+    return () => remove();
+  }, [stream]);
+  return ref;
+}
+
 export function useConsultMethod(roomId: string) {
   const [method, setMethod] = useState('');
   useEffect(() => {
@@ -48,12 +76,28 @@ export function useConsultMethod(roomId: string) {
   return method;
 }
 
-export function useConsultCall(roomId: string, role: 'caregiver' | 'vet', active: boolean) {
+async function openCallMedia(mode: 'voice' | 'video') {
+  try {
+    return await navigator.mediaDevices.getUserMedia({
+      audio: true,
+      video: mode === 'video' ? { facingMode: 'user' } : false,
+    });
+  } catch {
+    if (mode !== 'video') return null;
+    try {
+      return await navigator.mediaDevices.getUserMedia({ audio: true, video: false });
+    } catch {
+      return null;
+    }
+  }
+}
+
+export function useConsultCall(roomId: string, role: 'caregiver' | 'vet', mode: 'voice' | 'video' | '') {
   const [localStream, setLocalStream] = useState<MediaStream | null>(null);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
 
   useEffect(() => {
-    if (!roomId || !active) return;
+    if (!roomId || (mode !== 'voice' && mode !== 'video')) return;
     let cancel = false;
     let timer = 0;
     const remote = new MediaStream();
@@ -91,9 +135,9 @@ export function useConsultCall(roomId: string, role: 'caregiver' | 'vet', active
       if (role === 'caregiver' && signal.answer?.sdp && !pc.currentRemoteDescription) {
         await pc.setRemoteDescription(signal.answer).catch(() => undefined);
       }
-      if (role === 'vet' && signal.offer?.sdp && !pc.currentRemoteDescription) {
+      if (role === 'vet' && signal.offer?.sdp && pc.currentRemoteDescription?.sdp !== signal.offer.sdp) {
         await pc.setRemoteDescription(signal.offer).catch(() => undefined);
-        if (!pc.localDescription && pc.remoteDescription) {
+        if (pc.signalingState === 'have-remote-offer') {
           const answer = await pc.createAnswer();
           await pc.setLocalDescription(answer);
           await sendSignal(roomId, { kind: 'answer', description: pc.localDescription });
@@ -110,22 +154,21 @@ export function useConsultCall(roomId: string, role: 'caregiver' | 'vet', active
     };
 
     void (async () => {
-      try {
-        const media = await navigator.mediaDevices.getUserMedia({ video: true, audio: true });
-        if (cancel) {
-          media.getTracks().forEach((track) => track.stop());
-          return;
-        }
+      const media = await openCallMedia(mode);
+      if (cancel) {
+        media?.getTracks().forEach((track) => track.stop());
+        return;
+      }
+      if (media) {
         setLocalStream(media);
         media.getTracks().forEach((track) => pc.addTrack(track, media));
-      } catch {
-        if (pc.getTransceivers().length === 0) {
-          pc.addTransceiver('video', { direction: 'recvonly' });
-          pc.addTransceiver('audio', { direction: 'recvonly' });
-        }
+      } else if (pc.getTransceivers().length === 0) {
+        if (mode === 'video') pc.addTransceiver('video', { direction: 'recvonly' });
+        pc.addTransceiver('audio', { direction: 'recvonly' });
       }
       if (cancel) return;
       if (role === 'caregiver') {
+        await sendSignal(roomId, { kind: 'method', method: mode });
         const offer = await pc.createOffer();
         await pc.setLocalDescription(offer);
         await sendSignal(roomId, { kind: 'offer', description: pc.localDescription });
@@ -148,7 +191,7 @@ export function useConsultCall(roomId: string, role: 'caregiver' | 'vet', active
       });
       setRemoteStream(null);
     };
-  }, [roomId, role, active]);
+  }, [roomId, role, mode]);
 
   return { localStream, remoteStream };
 }

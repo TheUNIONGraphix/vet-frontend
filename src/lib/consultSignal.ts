@@ -91,8 +91,11 @@ export async function writeCallSignal(roomId: string, role: 'caregiver' | 'vet',
         {
           $set: {
             method,
+            offer: null,
+            answer: null,
+            caregiverCandidates: [],
+            vetCandidates: [],
             updatedAt: now,
-            ...(method === 'video' ? {} : { offer: null, answer: null, caregiverCandidates: [], vetCandidates: [] }),
           },
         },
         { upsert: true },
