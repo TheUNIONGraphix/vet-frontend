@@ -30,6 +30,7 @@ import {
   reportEndedConsult,
   sendConsultLine,
 } from '@/lib/liveActions';
+import { useConsultCall, useConsultMethod } from '@/components/screens/consult-call';
 
 type WaitingRoom = {
   id: string;
@@ -438,6 +439,7 @@ function ConsultChatPane({
   const [messages, setMessages] = useState<LogMessage[]>([]);
   const [ended, setEnded] = useState(room.status !== 'open');
   const [channel, setChannel] = useState<SessionChannel>('chat');
+  const remoteMethod = useConsultMethod(room.id);
   const [modal, setModal] = useState<Modal>(null);
   const [problem, setProblem] = useState('');
   const elapsed = useSessionClock();
@@ -450,6 +452,13 @@ function ConsultChatPane({
   useEffect(() => {
     setEnded(room.status !== 'open');
   }, [room.status]);
+
+  useEffect(() => {
+    if (endedLocally.current) return;
+    if (remoteMethod === 'video' || remoteMethod === 'voice' || remoteMethod === 'chat') {
+      setChannel(remoteMethod);
+    }
+  }, [remoteMethod]);
 
   const leave = useRef(onBack);
   leave.current = onBack;
@@ -553,6 +562,7 @@ function ConsultChatPane({
         />
       ) : (
         <VideoDesk
+          roomId={room.id}
           name={room.petName}
           symptoms={room.symptoms}
           elapsed={elapsed}
@@ -617,6 +627,7 @@ export function SessionScreen({ mode, name = '반려동물', roomId = '' }: { mo
   const elapsed = useSessionClock();
   const [modal, setModal] = useState<Modal>(null);
   const [channel, setChannel] = useState<SessionChannel>(mode === 'chat' || mode === 'thread' ? 'chat' : mode === 'voice' ? 'voice' : 'video');
+  const remoteMethod = useConsultMethod(roomId);
   const [messages, setMessages] = useState<LogMessage[]>(roomId ? [] : SEED_MESSAGES);
   const [closed, setClosed] = useState(mode === 'thread');
   const [problem, setProblem] = useState('');
@@ -626,6 +637,13 @@ export function SessionScreen({ mode, name = '반려동물', roomId = '' }: { mo
   const messageCount = useRef(0);
   const endedLocally = useRef(false);
   messageCount.current = messages.length;
+
+  useEffect(() => {
+    if (endedLocally.current) return;
+    if (remoteMethod === 'video' || remoteMethod === 'voice' || remoteMethod === 'chat') {
+      setChannel(remoteMethod);
+    }
+  }, [remoteMethod]);
 
   useEffect(() => {
     if (!roomId) return;
@@ -787,6 +805,7 @@ export function SessionScreen({ mode, name = '반려동물', roomId = '' }: { mo
           />
         ) : (
           <VideoDesk
+            roomId={roomId}
             name={name}
             elapsed={elapsed}
             options={options}
@@ -926,6 +945,7 @@ function VoiceDesk({
 }
 
 function VideoDesk({
+  roomId = '',
   name,
   symptoms = '',
   elapsed,
@@ -937,6 +957,7 @@ function VideoDesk({
   onExtend,
   onGuardian,
 }: {
+  roomId?: string;
   name: string;
   symptoms?: string;
   elapsed: string;
@@ -951,12 +972,25 @@ function VideoDesk({
   const [micOn, setMicOn] = useState(true);
   const [videoOn, setVideoOn] = useState(true);
   const [fullscreen, setFullscreen] = useState(false);
+  const call = useConsultCall(roomId, 'vet', Boolean(roomId));
+  useEffect(() => {
+    const media = call.localStream;
+    if (!media) return;
+    media.getVideoTracks().forEach((track) => {
+      track.enabled = videoOn;
+    });
+    media.getAudioTracks().forEach((track) => {
+      track.enabled = micOn;
+    });
+  }, [call.localStream, micOn, videoOn]);
   const stage = (
     <VideoStage
       name={name}
       elapsed={elapsed}
       micOn={micOn}
       videoOn={videoOn}
+      localStream={call.localStream}
+      remoteStream={call.remoteStream}
       fullscreen={fullscreen}
       onMic={() => setMicOn((value) => !value)}
       onVideo={() => setVideoOn((value) => !value)}
@@ -994,6 +1028,8 @@ function VideoStage({
   elapsed,
   micOn,
   videoOn,
+  localStream,
+  remoteStream,
   fullscreen,
   onMic,
   onVideo,
@@ -1004,12 +1040,30 @@ function VideoStage({
   elapsed: string;
   micOn: boolean;
   videoOn: boolean;
+  localStream: MediaStream | null;
+  remoteStream: MediaStream | null;
   fullscreen: boolean;
   onMic: () => void;
   onVideo: () => void;
   onFullscreen: () => void;
   onEnd: () => void;
 }) {
+  const remoteVideo = useRef<HTMLVideoElement>(null);
+  const localVideo = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    const element = remoteVideo.current;
+    if (!element || !remoteStream || element.srcObject === remoteStream) return;
+    element.srcObject = remoteStream;
+    void element.play().catch(() => undefined);
+  }, [remoteStream]);
+  useEffect(() => {
+    const element = localVideo.current;
+    if (!element || !localStream || element.srcObject === localStream) return;
+    element.srcObject = localStream;
+    void element.play().catch(() => undefined);
+  }, [localStream]);
+  const remoteReady = Boolean(remoteStream?.getVideoTracks().length);
+  const localReady = Boolean(localStream?.getVideoTracks().length) && videoOn;
   return (
     <div
       className={
@@ -1019,6 +1073,18 @@ function VideoStage({
       }
     >
       <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_42%,#5c4a52_0%,#352c32_62%)]" />
+      <video
+        ref={remoteVideo}
+        autoPlay
+        playsInline
+        aria-label={`${name} 카메라`}
+        className={`absolute inset-0 h-full w-full object-cover ${remoteReady ? '' : 'hidden'}`}
+      />
+      {remoteReady ? null : (
+        <p className="absolute inset-x-8 top-1/2 z-[1] -translate-y-1/2 text-center text-sm font-medium text-white">
+          보호자 화면을 연결하는 중
+        </p>
+      )}
       <div className="absolute top-2.5 left-2.5 z-10 flex flex-col items-start gap-1.5">
         <SessionElapsed elapsed={elapsed} tone="dark" />
         <p className="rounded-full bg-black/45 px-3 py-1 text-[12px] leading-4 font-medium text-white backdrop-blur-sm">
@@ -1026,9 +1092,19 @@ function VideoStage({
         </p>
       </div>
       <div className="absolute top-[84px] right-2.5 z-[1] flex h-[128px] w-[96px] items-end overflow-hidden rounded-2xl border-2 border-white bg-[#1c1416] shadow-[0_8px_18px_rgba(28,20,22,0.35)]">
-        <p className="absolute inset-0 flex items-center justify-center px-2 text-center text-[11px] leading-4 text-white">
-          {videoOn ? '카메라 준비 중' : '카메라 꺼짐'}
-        </p>
+        <video
+          ref={localVideo}
+          autoPlay
+          muted
+          playsInline
+          aria-label="내 카메라"
+          className={`pointer-events-none h-full w-full -scale-x-100 object-cover ${localReady ? '' : 'hidden'}`}
+        />
+        {localReady ? null : (
+          <p className="absolute inset-0 flex items-center justify-center px-2 text-center text-[11px] leading-4 text-white">
+            {videoOn ? '카메라 준비 중' : '카메라 꺼짐'}
+          </p>
+        )}
         <span className="absolute bottom-1 left-1 rounded bg-[#1c1416]/70 px-1 text-[10px] leading-4 text-white">나</span>
       </div>
       <div className="absolute bottom-2 left-1/2 z-10 flex max-w-[calc(100%-1.25rem)] -translate-x-1/2 flex-wrap justify-center gap-1.5">
