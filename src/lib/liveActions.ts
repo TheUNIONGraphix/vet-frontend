@@ -2,7 +2,7 @@
 
 import type { ConsultMatchNotice } from '@/lib/consultMatchNotice';
 import { currentVet, vetAccessToken } from '@/lib/consultQueries';
-import { endLiveRoom, isRoomId, sendVetMessage } from '@/lib/liveRooms';
+import { endLiveRoom, isRoomId, resolveLiveRoomId, sendVetMessage } from '@/lib/liveRooms';
 import { listRecentMatchNotices } from '@/lib/matchEventBus';
 import { startMatchEventConsumer } from '@/lib/matchEventConsumer';
 import {
@@ -90,12 +90,19 @@ export async function sendConsultLine(roomId: string, text: string) {
 
 export async function closeConsult(roomId: string) {
   const actor = await currentVet();
-  if (!actor || !isRoomId(roomId) || !(await vetCanAccessRoom(roomId, actor))) return { ok: false as const };
+  const requested = roomId.trim();
+  if (!actor || !requested) return { ok: false as const, message: '로그인 후 다시 시도해 주세요.' };
   try {
-    await endLiveRoom(roomId);
-    return { ok: true as const };
+    const target = (await resolveLiveRoomId(requested)) || (isRoomId(requested) ? requested : '');
+    if (!target) return { ok: false as const, message: '상담 방을 찾지 못했습니다.' };
+    if (!(await vetCanAccessRoom(target, actor))) {
+      return { ok: false as const, message: '이 상담을 종료할 수 없습니다.' };
+    }
+    const ended = await endLiveRoom(target);
+    if (!ended) return { ok: false as const, message: '상담을 종료하지 못했습니다.' };
+    return { ok: true as const, message: '' };
   } catch {
-    return { ok: false as const };
+    return { ok: false as const, message: '상담을 종료하지 못했습니다.' };
   }
 }
 

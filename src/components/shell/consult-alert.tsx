@@ -43,15 +43,9 @@ export function ConsultAlerts({ children }: { children: ReactNode }) {
   const [note, setNote] = useState('');
 
   useEffect(() => {
-    const source = new EventSource('/api/consult/incoming');
-    source.onmessage = (event) => {
-      let body: { items?: IncomingConsult[] };
-      try {
-        body = JSON.parse(event.data) as { items?: IncomingConsult[] };
-      } catch {
-        return;
-      }
-      const rows = Array.isArray(body.items) ? body.items : [];
+    let cancelled = false;
+    let ticket = 0;
+    const apply = (rows: IncomingConsult[]) => {
       setItems(rows);
       if (rows.length > 0) {
         setPeek(false);
@@ -60,10 +54,36 @@ export function ConsultAlerts({ children }: { children: ReactNode }) {
         setVisible(false);
       }
     };
-    return () => source.close();
+    const pull = () => {
+      const mine = ++ticket;
+      void fetch('/api/consult/incoming/snapshot', { cache: 'no-store' })
+        .then(async (response) => {
+          if (!response.ok) return null;
+          return (await response.json()) as { items?: IncomingConsult[] };
+        })
+        .then((body) => {
+          if (cancelled || mine !== ticket || !body) return;
+          apply(Array.isArray(body.items) ? body.items : []);
+        })
+        .catch(() => undefined);
+    };
+    const source = new EventSource('/api/consult/incoming');
+    source.onmessage = () => pull();
+    pull();
+    const timer = window.setInterval(pull, 1000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+      source.close();
+    };
   }, []);
 
   const current = items[0] ?? null;
+  const currentId = current?.requestUuid ?? '';
+
+  useEffect(() => {
+    setNote('');
+  }, [currentId]);
 
   async function accept() {
     if (!current || busy) return;
@@ -111,6 +131,7 @@ export function ConsultAlerts({ children }: { children: ReactNode }) {
       {visible && current ? (
         <div className="absolute inset-0 z-40 flex items-end justify-center bg-[#1c1416]/55 p-4 sm:items-center">
           <section
+            key={current.requestUuid}
             role="dialog"
             aria-modal="true"
             aria-labelledby="consult-request-title"

@@ -1,19 +1,21 @@
 import { connection } from 'next/server';
 import { watchConsultRoom } from '@/lib/consultRoomWatch';
 import { readConsultFeed } from '@/lib/consultQueries';
-import { isRoomId } from '@/lib/liveRooms';
+import { isRoomId, resolveLiveRoomId } from '@/lib/liveRooms';
 
 export const dynamic = 'force-dynamic';
 
 export async function GET(request: Request, context: { params: Promise<{ roomId: string }> }) {
   await connection();
-  const { roomId } = await context.params;
-  if (!isRoomId(roomId)) return new Response(null, { status: 404 });
+  const { roomId: requested } = await context.params;
+  const roomId = isRoomId(requested) ? requested : await resolveLiveRoomId(requested);
+  if (!roomId) return new Response(null, { status: 404 });
   const opened = await readConsultFeed(roomId);
   if (!opened) return new Response(null, { status: 401 });
 
   const encoder = new TextEncoder();
   let timer: ReturnType<typeof setInterval> | undefined;
+  let refresh: ReturnType<typeof setInterval> | undefined;
   let stopWatch = async () => {};
   let closed = false;
   let queued = false;
@@ -45,12 +47,14 @@ export async function GET(request: Request, context: { params: Promise<{ roomId:
         stopWatch = async () => {};
       }
       timer = setInterval(() => write(`: ping\n\n`), 15000);
+      refresh = setInterval(() => publish(), 1000);
       request.signal.addEventListener('abort', () => void closeStream(), { once: true });
 
       async function closeStream() {
         closed = true;
         await stopWatch();
         if (timer) clearInterval(timer);
+        if (refresh) clearInterval(refresh);
         try {
           controller.close();
         } catch {
@@ -62,6 +66,7 @@ export async function GET(request: Request, context: { params: Promise<{ roomId:
       closed = true;
       void stopWatch();
       if (timer) clearInterval(timer);
+      if (refresh) clearInterval(refresh);
     },
   });
 
