@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 
-type CallDescription = { type: string; sdp: string };
+type CallDescription = { type: 'offer' | 'answer'; sdp: string };
 type CallIce = { candidate: string; sdpMid: string | null; sdpMLineIndex: number | null };
 type CallSignal = {
   method?: string;
