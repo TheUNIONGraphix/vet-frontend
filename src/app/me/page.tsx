@@ -1,16 +1,18 @@
-import { LogoutButton } from '@/components/shell/chrome';
-import { PlaceholderScreen } from '@/components/screens/live-screen';
+import { MeScreen } from '@/components/screens/me-screen';
+import { loadVetWorkplace } from '@/lib/clinicProfile';
+import { readVetActor } from '@/lib/vetActor';
 
-export default function Page() {
-  return (
-    <PlaceholderScreen
-      title="마이페이지"
-      tab="me"
-      leading={
-        <div className="mb-4 flex justify-end lg:hidden">
-          <LogoutButton className="flex min-h-11 items-center justify-center rounded-2xl px-4 text-sm font-bold text-[#8d7266]" />
-        </div>
-      }
-    />
-  );
+export default async function Page({
+  searchParams,
+}: {
+  searchParams: Promise<{ saved?: string }>;
+}) {
+  const query = await searchParams;
+  const actor = await readVetActor();
+  if (!actor) {
+    return <MeScreen profile={null} message="로그인 정보를 확인하지 못했습니다." />;
+  }
+  const loaded = await loadVetWorkplace(actor.accountId);
+  if (!loaded.ok) return <MeScreen profile={null} message={loaded.message} />;
+  return <MeScreen profile={loaded.profile} saved={query.saved === '1'} />;
 }
