@@ -15,7 +15,7 @@ function text(value: unknown) {
 }
 
 async function signals() {
-  return (await consultDb()).collection('consult_signals');
+  return (await consultDb()).collection<SignalDocument>('consult_signals');
 }
 
 function description(value: unknown, expected?: 'offer' | 'answer'): CallDescription | null {
@@ -45,6 +45,16 @@ function ices(value: unknown): CallIce[] {
   if (!Array.isArray(value)) return [];
   return value.map(iceOf).filter((item): item is CallIce => item !== null).slice(-40);
 }
+
+type SignalDocument = {
+  _id: string;
+  method?: string;
+  offer?: CallDescription | null;
+  answer?: CallDescription | null;
+  caregiverCandidates?: CallIce[];
+  vetCandidates?: CallIce[];
+  updatedAt?: Date;
+};
 
 function emptySignal(): CallSignal {
   return { method: '', offer: null, answer: null, caregiverCandidates: [], vetCandidates: [] };
