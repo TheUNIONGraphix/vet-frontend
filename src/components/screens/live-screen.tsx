@@ -1054,7 +1054,11 @@ function VideoStage({
     const element = remoteVideo.current;
     if (!element || !remoteStream || element.srcObject === remoteStream) return;
     element.srcObject = remoteStream;
-    void element.play().catch(() => undefined);
+    element.muted = false;
+    void element.play().catch(() => {
+      element.muted = true;
+      void element.play().catch(() => undefined);
+    });
   }, [remoteStream]);
   useEffect(() => {
     const element = localVideo.current;
