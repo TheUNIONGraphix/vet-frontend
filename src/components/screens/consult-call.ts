@@ -43,7 +43,7 @@ export function useRemoteAudio(stream: MediaStream | null) {
       return;
     }
     if (element.srcObject !== stream) element.srcObject = stream;
-    let remove = () => undefined;
+    let remove: () => void = () => undefined;
     void element.play().catch(() => {
       const unlock = () => {
         void element.play().catch(() => undefined);
