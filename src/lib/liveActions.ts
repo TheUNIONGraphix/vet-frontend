@@ -18,6 +18,7 @@ import {
   vetHasOpenConsult,
   vetOwns,
 } from '@/lib/matchRequests';
+import { releaseRemoteAssignment } from '@/lib/remoteOffers';
 
 export async function pullMatchNotices(seenIds: string[]) {
   const actor = await currentVet();
@@ -98,8 +99,9 @@ export async function closeConsult(roomId: string) {
     if (!(await vetCanAccessRoom(target, actor))) {
       return { ok: false as const, message: '이 상담을 종료할 수 없습니다.' };
     }
-    const ended = await endLiveRoom(target);
-    if (!ended) return { ok: false as const, message: '상담을 종료하지 못했습니다.' };
+    const requestUuid = await endLiveRoom(target);
+    if (!requestUuid) return { ok: false as const, message: '상담을 종료하지 못했습니다.' };
+    await releaseRemoteAssignment(await vetAccessToken(), requestUuid);
     return { ok: true as const, message: '' };
   } catch {
     return { ok: false as const, message: '상담을 종료하지 못했습니다.' };
