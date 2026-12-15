@@ -1,4 +1,5 @@
 import { MongoClient } from 'mongodb';
+import { consultMongoOptions } from '@/lib/consultMongo';
 import { vetPrisma } from '@/lib/prisma';
 import { vetOwns, type VetActor } from '@/lib/matchRequests';
 
@@ -8,7 +9,7 @@ function mongo() {
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error('DATABASE_URL');
   if (!globalMongo.vetConsultRelationsMongo) {
-    globalMongo.vetConsultRelationsMongo = new MongoClient(url);
+    globalMongo.vetConsultRelationsMongo = new MongoClient(url, consultMongoOptions());
   }
   return globalMongo.vetConsultRelationsMongo;
 }

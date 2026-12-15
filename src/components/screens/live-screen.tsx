@@ -16,6 +16,7 @@ import {
   Plus,
   Search,
   Send,
+  Star,
   SwitchCamera,
   Video,
   VideoOff,
@@ -67,6 +68,7 @@ export function LiveScreen() {
   const [historyQuery, setHistoryQuery] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [confirmId, setConfirmId] = useState<string | null>(null);
+  const [accepting, setAccepting] = useState(false);
   const [notice, setNotice] = useState('');
   const selected = rooms.find((room) => room.id === selectedId) ?? null;
   const confirmRoom = rooms.find((room) => room.id === confirmId && room.pending) ?? null;
@@ -86,11 +88,15 @@ export function LiveScreen() {
     notice?: { type?: string; petName?: string; requestUuid?: string; roomId?: string };
   };
   const latestDesk = useRef<DeskBody | null>(null);
+  const acceptedIds = useRef(new Set<string>());
   const paintDesk = useRef<(body: DeskBody, announce: boolean) => void>(() => {});
   paintDesk.current = (body, announce) => {
     const history = Array.isArray(body.history) ? body.history : [];
     const open = Array.isArray(body.open) ? body.open : [];
-    const waiting = receivingNow.current && Array.isArray(body.waiting) ? body.waiting : [];
+    const waiting =
+      receivingNow.current && Array.isArray(body.waiting)
+        ? body.waiting.filter((item) => !acceptedIds.current.has(item.requestUuid))
+        : [];
     const pending = waiting.map(pendingFromMatch);
     const merged = mergeConsultRooms(history, open).filter(
       (room) => !pending.some((item) => item.id === room.id),
@@ -98,7 +104,7 @@ export function LiveScreen() {
     setRooms([...pending, ...merged]);
     if (!announce) return;
     const arrived = body.notice;
-    if (arrived?.type === 'waiting') {
+    if (arrived?.type === 'waiting' && !acceptedIds.current.has(arrived.requestUuid ?? '')) {
       setNotice(`${arrived.petName || '반려동물'} 보호자의 상담 요청이 도착했습니다.`);
     }
     if (arrived?.type === 'cancelled') {
@@ -141,13 +147,22 @@ export function LiveScreen() {
   async function acceptConfirmed() {
     const id = confirmId;
     const room = rooms.find((item) => item.id === id);
-    setConfirmId(null);
-    if (!id || !room?.pending) return;
+    if (!id || !room?.pending || accepting) return;
+    setAccepting(true);
     const body = await acceptWaitingConsult(id);
+    setAccepting(false);
     if (!body.ok) {
+      const duplicate = (body.message || '').includes('이미 수락');
+      if (duplicate) {
+        acceptedIds.current.add(id);
+        setConfirmId(null);
+        setRooms((current) => current.filter((item) => !(item.pending && item.id === id)));
+      }
       setNotice(body.message || '상담을 연결하지 못했습니다.');
       return;
     }
+    acceptedIds.current.add(id);
+    setConfirmId(null);
     const accepted: ConsultedRoom = {
       id: body.roomId,
       petName: body.petName || room.petName,
@@ -216,12 +231,13 @@ export function LiveScreen() {
               <p className="mt-2 text-sm leading-6 text-[#8d7266]">
                 {confirmRoom.petName} 보호자의 요청을 수락하면 상담이 바로 시작됩니다.
               </p>
+              {notice ? <p className="mt-3 text-sm font-bold text-[#c4513a]">{notice}</p> : null}
               <div className="mt-4 flex gap-2">
-                <button type="button" className={secondarySplitClass} onClick={() => setConfirmId(null)}>
+                <button type="button" className={secondarySplitClass} disabled={accepting} onClick={() => setConfirmId(null)}>
                   아니오
                 </button>
-                <button type="button" className={primarySplitClass} onClick={() => void acceptConfirmed()}>
-                  예
+                <button type="button" className={primarySplitClass} disabled={accepting} onClick={() => void acceptConfirmed()}>
+                  {accepting ? '연결 중' : '예'}
                 </button>
               </div>
             </div>
@@ -423,8 +439,13 @@ function ConsultChatPane({
   const [ended, setEnded] = useState(room.status !== 'open');
   const [channel, setChannel] = useState<SessionChannel>('chat');
   const [modal, setModal] = useState<Modal>(null);
+  const [problem, setProblem] = useState('');
   const elapsed = useSessionClock();
   const options = ended ? [] : channelOptions('chat');
+  const holdFeed = useRef(0);
+  const messageCount = useRef(0);
+  const endedLocally = useRef(false);
+  messageCount.current = messages.length;
 
   useEffect(() => {
     setEnded(room.status !== 'open');
@@ -442,25 +463,46 @@ function ConsultChatPane({
         return;
       }
       if (feed.cancelled) {
+        setProblem(PARTNER_LEFT);
+        setEnded(true);
         leave.current();
         return;
       }
-      if (Array.isArray(feed.messages)) setMessages(feed.messages);
-      if (feed.ended) setEnded(true);
+      if (feed.ended) {
+        if (!endedLocally.current) setProblem(PARTNER_LEFT);
+        setEnded(true);
+      }
+      if (Array.isArray(feed.messages)) {
+        if (Date.now() < holdFeed.current && feed.messages.length < messageCount.current) return;
+        setMessages((current) => mergeFeed(feed.messages ?? [], current));
+      }
     };
     return () => source.close();
   }, [room.id]);
 
   async function send(text: string) {
+    const pending: LogMessage = {
+      id: `pending-${Date.now()}`,
+      from: 'vet',
+      time: clockLabel(),
+      text,
+      pending: true,
+    };
+    setMessages((current) => [...current, pending]);
+    setProblem('');
     const saved = await sendConsultLine(room.id, text);
     if (!saved.ok) {
+      setMessages((current) => current.filter((item) => item.id !== pending.id));
+      setProblem(saved.message || '메시지를 보내지 못했습니다.');
       if (saved.closed) {
         setEnded(true);
         setChannel('chat');
       }
-      return;
+      return false;
     }
+    holdFeed.current = Date.now() + 3000;
     setMessages(saved.messages);
+    return true;
   }
 
   async function finish() {
@@ -471,6 +513,8 @@ function ConsultChatPane({
       return;
     }
     onEnded(room.id);
+    endedLocally.current = true;
+    setProblem('');
     setEnded(true);
     setChannel('chat');
     setModal(null);
@@ -486,6 +530,7 @@ function ConsultChatPane({
         <ChevronLeft aria-hidden size={20} />
         목록
       </button>
+      {problem ? <p className="bg-[#f7e7db] px-4 py-2 text-sm font-bold text-[#352c32]">{problem}</p> : null}
       {channel === 'chat' || ended ? (
         <ChatDesk
           roomId={room.id}
@@ -496,7 +541,7 @@ function ConsultChatPane({
           channel={channel}
           messages={messages}
           onChannel={setChannel}
-          onSend={(text) => void send(text)}
+          onSend={(text) => send(text)}
           onEnd={() => setModal('end')}
         />
       ) : channel === 'voice' ? (
@@ -544,7 +589,15 @@ function ConsultChatPane({
 type SessionMode = 'video' | 'chat' | 'voice' | 'both' | 'thread';
 type SessionChannel = 'video' | 'chat' | 'voice';
 type Modal = 'end' | 'extend-wait' | 'extend' | 'guardian' | null;
-type LogMessage = { id: string; from: 'guardian' | 'vet' | 'system'; time: string; text: string };
+type LogMessage = { id: string; from: 'guardian' | 'vet' | 'system'; time: string; text: string; pending?: boolean };
+
+const PARTNER_LEFT = '보호자가 상담창을 닫아 메시지를 보낼 수 없습니다.';
+
+function mergeFeed(incoming: LogMessage[], current: LogMessage[]) {
+  const delivered = new Set(incoming.map((item) => `${item.from}\n${item.text}`));
+  const pending = current.filter((item) => item.pending && !delivered.has(`${item.from}\n${item.text}`));
+  return [...incoming, ...pending];
+}
 
 const SEED_MESSAGES: LogMessage[] = [
   { id: 'photo', from: 'guardian', time: '오전 11:11', text: '상태 사진보냅니다.' },
@@ -571,6 +624,10 @@ export function SessionScreen({ mode, name = '반려동물', roomId = '' }: { mo
   const [problem, setProblem] = useState('');
   const ended = closed;
   const options = ended ? [] : channelOptions(mode);
+  const holdFeed = useRef(0);
+  const messageCount = useRef(0);
+  const endedLocally = useRef(false);
+  messageCount.current = messages.length;
 
   useEffect(() => {
     if (!roomId) return;
@@ -582,26 +639,42 @@ export function SessionScreen({ mode, name = '반려동물', roomId = '' }: { mo
       } catch {
         return;
       }
-      if (Array.isArray(feed.messages)) setMessages(feed.messages);
-      if (feed.ended || feed.cancelled) setClosed(true);
+      if (feed.ended || feed.cancelled) {
+        if (!endedLocally.current) setProblem(PARTNER_LEFT);
+        setClosed(true);
+      }
+      if (Array.isArray(feed.messages)) {
+        if (Date.now() < holdFeed.current && feed.messages.length < messageCount.current) return;
+        setMessages((current) => mergeFeed(feed.messages ?? [], current));
+      }
     };
     return () => source.close();
   }, [roomId]);
 
   async function send(text: string) {
-    if (!roomId) {
-      setMessages((current) => [...current, { id: `local-${Date.now()}`, from: 'vet', time: clockLabel(), text }]);
-      return;
-    }
+    const pending: LogMessage = {
+      id: `pending-${Date.now()}`,
+      from: 'vet',
+      time: clockLabel(),
+      text,
+      pending: true,
+    };
+    setMessages((current) => [...current, pending]);
+    setProblem('');
+    if (!roomId) return true;
     const saved = await sendConsultLine(roomId, text);
     if (!saved.ok) {
+      setMessages((current) => current.filter((item) => item.id !== pending.id));
+      setProblem(saved.message || '메시지를 보내지 못했습니다.');
       if (saved.closed) {
         setClosed(true);
         setChannel('chat');
       }
-      return;
+      return false;
     }
+    holdFeed.current = Date.now() + 3000;
     setMessages(saved.messages);
+    return true;
   }
 
   async function finish() {
@@ -617,6 +690,7 @@ export function SessionScreen({ mode, name = '반려동물', roomId = '' }: { mo
       return;
     }
     setProblem('');
+    endedLocally.current = true;
     setClosed(true);
     setChannel('chat');
     setModal(null);
@@ -681,7 +755,7 @@ export function SessionScreen({ mode, name = '반려동물', roomId = '' }: { mo
             channel={channel}
             messages={messages}
             onChannel={setChannel}
-            onSend={(text) => void send(text)}
+            onSend={(text) => send(text)}
             onLeave={() => router.push('/live')}
             onEnd={() => setModal('end')}
             onExtendWait={() => setModal('extend-wait')}
@@ -1008,11 +1082,11 @@ function ClosureActions({ roomId }: { roomId: string }) {
             aria-pressed={score === value}
             aria-label={`${value}점`}
             onClick={() => setScore(value)}
-            className={`flex size-9 items-center justify-center rounded-full text-sm font-bold ${
+            className={`flex size-9 items-center justify-center rounded-full ${
               value <= score ? 'bg-[#77565e] text-white' : 'bg-[#f7e7db] text-[#77565e]'
             }`}
           >
-            {value}
+            <Star size={16} className={value <= score ? 'fill-current' : ''} aria-hidden />
           </button>
         ))}
       </div>
@@ -1086,7 +1160,7 @@ function ChatDesk({
   channel: SessionChannel;
   messages: LogMessage[];
   onChannel: (channel: SessionChannel) => void;
-  onSend: (text: string) => void;
+  onSend: (text: string) => Promise<boolean | void> | boolean | void;
   onLeave?: () => void;
   onEnd: () => void;
   onExtendWait?: () => void;
@@ -1198,7 +1272,7 @@ function ChatBubble({
       )}
       {mine && showTime ? (
         <span className="flex flex-col items-end gap-0.5">
-          <span className="text-[10px] leading-4 text-[#796a70]">읽음</span>
+          <span className="text-[10px] leading-4 text-[#796a70]">{message.pending ? '보내는 중' : '읽음'}</span>
           {time}
         </span>
       ) : null}
@@ -1219,7 +1293,7 @@ function ChatBubble({
   );
 }
 
-function ChatComposer({ onSend }: { onSend: (text: string) => void }) {
+function ChatComposer({ onSend }: { onSend: (text: string) => Promise<boolean | void> | boolean | void }) {
   const [draft, setDraft] = useState('');
   return (
     <form
@@ -1230,8 +1304,10 @@ function ChatComposer({ onSend }: { onSend: (text: string) => void }) {
         if (!text) {
           return;
         }
-        onSend(text);
         setDraft('');
+        void Promise.resolve(onSend(text)).then((kept) => {
+          if (kept === false) setDraft(text);
+        });
       }}
     >
       <div className="flex items-center gap-2">
