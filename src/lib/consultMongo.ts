@@ -117,12 +117,13 @@ export async function saveNativeAcceptedRoom(
 ) {
   const collection = await rooms();
   const now = new Date();
-  const existing = await collection.findOne({ requestUuid });
-  if (existing) {
-    const current = roomOf(existing);
-    if (current.status === 'cancelled' || current.status === 'ended') return null;
-    await collection.updateOne(
-      { _id: existing._id },
+  const existing = await collection.find({ requestUuid }).sort({ openedAt: 1 }).toArray();
+  const open = existing.find((doc) => doc.status !== 'cancelled' && doc.status !== 'ended');
+  if (existing.length > 0 && !open) return null;
+  if (open) {
+    const current = roomOf(open);
+    await collection.updateMany(
+      { requestUuid, status: { $nin: ['cancelled', 'ended'] } },
       {
         $set: {
           status: 'open',
@@ -138,7 +139,7 @@ export async function saveNativeAcceptedRoom(
         },
       },
     );
-    const saved = await collection.findOne({ _id: existing._id });
+    const saved = await collection.findOne({ _id: open._id });
     return saved ? roomOf(saved) : current;
   }
   const inserted = await collection.insertOne({
