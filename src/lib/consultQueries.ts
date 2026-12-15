@@ -44,29 +44,51 @@ function owned<T extends { vetAccountId?: string | null; vetName?: string | null
   return rows.filter((row) => vetOwns(row, actor));
 }
 
+function within<T>(promise: Promise<T>, ms: number, fallback: T) {
+  return new Promise<T>((resolve) => {
+    const timer = setTimeout(() => resolve(fallback), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(fallback);
+      },
+    );
+  });
+}
+
 async function incomingFor(actor: VetActor, accessToken: string) {
   const remotePromise = listRemoteOffers(accessToken).catch(() => []);
-  const busy = await vetHasOpenConsult(actor).catch(() => false);
-  if (busy) {
-    await remotePromise;
-    return [];
-  }
-  const [assigned, queued, remote] = await Promise.all([
+  const localPromise = Promise.all([
     listWaitingMatches().catch(() => []),
     listQueuedOffers().catch(() => []),
-    remotePromise,
+    within(vetHasOpenConsult(actor).catch(() => false), 800, false),
   ]);
+  const remote = await remotePromise;
+  const snapshot = await Promise.race([
+    localPromise,
+    new Promise<null>((resolve) => setTimeout(() => resolve(null), 800)),
+  ]);
+  const assigned = snapshot?.[0] ?? [];
+  const queued = snapshot?.[1] ?? [];
+  const busy = snapshot?.[2] ?? false;
+  if (busy) return [];
   const offers = queued
     .filter((row) => !row.declinedVetUuids.includes(actor.accountId))
     .map(({ declinedVetUuids, ...row }) => {
       void declinedVetUuids;
       return row;
     });
-  const local = [...owned(assigned, actor), ...offers];
-  const known = new Set(local.map((row) => row.requestUuid));
-  const arrived = remote
+  const saved = [...owned(assigned, actor), ...offers];
+  const known = new Set(saved.map((row) => row.requestUuid));
+  const now = Date.now();
+  const arrived = [...remote]
+    .reverse()
     .filter((row) => !known.has(row.requestUuid))
-    .map((row) => ({
+    .map((row, index) => ({
       requestUuid: row.requestUuid,
       roomId: '',
       petName: row.petName || '반려동물',
@@ -77,9 +99,11 @@ async function incomingFor(actor: VetActor, accessToken: string) {
       vetAccountId: actor.accountId,
       vetName: actor.name,
       hospitalName: '',
-      createdAt: new Date().toISOString(),
+      createdAt: new Date(now - index).toISOString(),
     }));
-  return [...local, ...arrived];
+  return [...saved, ...arrived].sort(
+    (left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt),
+  );
 }
 
 async function incomingActor() {

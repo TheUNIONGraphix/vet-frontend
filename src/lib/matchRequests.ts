@@ -14,8 +14,13 @@ export type VetActor = {
   name: string;
 };
 
+function sameAccount(left?: string | null, right?: string | null) {
+  if (!left || !right) return false;
+  return left.trim().toLowerCase() === right.trim().toLowerCase();
+}
+
 export function vetOwns(room: { vetAccountId?: string | null; vetName?: string | null }, actor: VetActor) {
-  if (room.vetAccountId) return room.vetAccountId === actor.accountId;
+  if (room.vetAccountId) return sameAccount(room.vetAccountId, actor.accountId);
   return Boolean(actor.name) && room.vetName === actor.name;
 }
 
