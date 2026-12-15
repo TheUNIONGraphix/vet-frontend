@@ -52,7 +52,7 @@ function dataOf(body: unknown) {
 
 export async function listRemoteOffers(accessToken: string): Promise<RemoteOffer[]> {
   if (!accessToken) return [];
-  const response = await matchingFetch('/api/veterinarians/me/matching-offers', accessToken);
+  const response = await matchingFetch(`/api/veterinarians/me/matching-offers?t=${Date.now()}`, accessToken);
   if (!response.ok) return [];
   const data = dataOf(await response.json().catch(() => null));
   if (!Array.isArray(data)) return [];
