@@ -20,7 +20,7 @@ export async function GET(request: Request) {
   let unsubscribe = () => {};
   let unwatch = async () => {};
   let closed = false;
-  let queued = false;
+  let ticket = 0;
 
   const stream = new ReadableStream({
     start(controller) {
@@ -33,15 +33,16 @@ export async function GET(request: Request) {
         }
       };
       const publish = () => {
-        if (queued || closed) return;
-        queued = true;
+        if (closed) return;
+        const mine = ++ticket;
         queueMicrotask(() => {
-          queued = false;
           void readIncomingConsults()
             .then((items) => {
+              if (mine !== ticket || closed) return;
               if (items) write(`data: ${JSON.stringify({ items })}\n\n`);
             })
             .catch(() => {
+              if (mine !== ticket || closed) return;
               write(`event: error\ndata: ${JSON.stringify({ message: '상담 요청을 불러오지 못했습니다.' })}\n\n`);
             });
         });

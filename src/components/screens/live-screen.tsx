@@ -186,7 +186,17 @@ export function LiveScreen() {
         />
         <section className={`${selected ? 'flex' : 'hidden lg:flex'} min-h-0 min-w-0 flex-1 flex-col bg-[#faf6f2]`}>
           {selected ? (
-            <ConsultChatPane key={selected.id} room={selected} onBack={() => setSelectedId(null)} />
+            <ConsultChatPane
+              key={selected.id}
+              room={selected}
+              onBack={() => setSelectedId(null)}
+              onEnded={(id) =>
+                setRooms((current) =>
+                  current.map((item) => (item.id === id ? { ...item, status: 'ended' } : item)),
+                )
+              }
+              onFailed={setNotice}
+            />
           ) : (
             <div className="flex flex-1 flex-col items-center justify-center px-8 text-center">
               <span className="flex size-16 items-center justify-center rounded-[18px] bg-white text-[#77565e] shadow-[0_12px_30px_rgba(78,59,61,0.06)]">
@@ -398,7 +408,17 @@ function ConsultHistoryList({
   );
 }
 
-function ConsultChatPane({ room, onBack }: { room: ConsultedRoom; onBack: () => void }) {
+function ConsultChatPane({
+  room,
+  onBack,
+  onEnded,
+  onFailed,
+}: {
+  room: ConsultedRoom;
+  onBack: () => void;
+  onEnded: (id: string) => void;
+  onFailed: (message: string) => void;
+}) {
   const [messages, setMessages] = useState<LogMessage[]>([]);
   const [ended, setEnded] = useState(room.status !== 'open');
   const [channel, setChannel] = useState<SessionChannel>('chat');
@@ -444,7 +464,13 @@ function ConsultChatPane({ room, onBack }: { room: ConsultedRoom; onBack: () => 
   }
 
   async function finish() {
-    await closeConsult(room.id);
+    const result = await closeConsult(room.id);
+    if (!result.ok) {
+      setModal(null);
+      onFailed(result.message || '상담을 종료하지 못했습니다.');
+      return;
+    }
+    onEnded(room.id);
     setEnded(true);
     setChannel('chat');
     setModal(null);
@@ -462,6 +488,7 @@ function ConsultChatPane({ room, onBack }: { room: ConsultedRoom; onBack: () => 
       </button>
       {channel === 'chat' || ended ? (
         <ChatDesk
+          roomId={room.id}
           name={`${room.petName} 보호자`}
           elapsed={elapsed}
           ended={ended}
@@ -517,7 +544,7 @@ function ConsultChatPane({ room, onBack }: { room: ConsultedRoom; onBack: () => 
 type SessionMode = 'video' | 'chat' | 'voice' | 'both' | 'thread';
 type SessionChannel = 'video' | 'chat' | 'voice';
 type Modal = 'end' | 'extend-wait' | 'extend' | 'guardian' | null;
-type LogMessage = { id: string; from: 'guardian' | 'vet'; time: string; text: string };
+type LogMessage = { id: string; from: 'guardian' | 'vet' | 'system'; time: string; text: string };
 
 const SEED_MESSAGES: LogMessage[] = [
   { id: 'photo', from: 'guardian', time: '오전 11:11', text: '상태 사진보냅니다.' },
@@ -541,6 +568,7 @@ export function SessionScreen({ mode, name = '반려동물', roomId = '' }: { mo
   const [channel, setChannel] = useState<SessionChannel>(mode === 'chat' || mode === 'thread' ? 'chat' : mode === 'voice' ? 'voice' : 'video');
   const [messages, setMessages] = useState<LogMessage[]>(roomId ? [] : SEED_MESSAGES);
   const [closed, setClosed] = useState(mode === 'thread');
+  const [problem, setProblem] = useState('');
   const ended = closed;
   const options = ended ? [] : channelOptions(mode);
 
@@ -577,10 +605,18 @@ export function SessionScreen({ mode, name = '반려동물', roomId = '' }: { mo
   }
 
   async function finish() {
-    if (roomId) {
-      const closedRoom = await closeConsult(roomId);
-      if (!closedRoom.ok) return;
+    if (!roomId) {
+      setProblem('상담 방을 찾지 못했습니다.');
+      setModal(null);
+      return;
     }
+    const result = await closeConsult(roomId);
+    if (!result.ok) {
+      setProblem(result.message || '상담을 종료하지 못했습니다.');
+      setModal(null);
+      return;
+    }
+    setProblem('');
     setClosed(true);
     setChannel('chat');
     setModal(null);
@@ -633,6 +669,7 @@ export function SessionScreen({ mode, name = '반려동물', roomId = '' }: { mo
   return (
     <Screen tab="live" overlay={dialog} fit>
       <ScreenHeader title={ended ? '상담관리' : '실시간 상담관리'} />
+      {problem ? <p className="bg-[#f7e7db] px-4 py-2 text-sm font-bold text-[#352c32]">{problem}</p> : null}
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col text-[#352c32]">
         {channel === 'chat' || ended ? (
           <ChatDesk
@@ -1139,6 +1176,13 @@ function ChatBubble({
   continued: boolean;
   showTime: boolean;
 }) {
+  if (message.from === 'system') {
+    return (
+      <p className="mx-auto my-2 rounded-full bg-white px-3 py-1 text-[11px] leading-4 text-[#796a70]">
+        {message.text}
+      </p>
+    );
+  }
   const mine = message.from === 'vet';
   const time = showTime ? (
     <time className="shrink-0 text-[10px] leading-4 text-[#796a70]">{message.time}</time>
