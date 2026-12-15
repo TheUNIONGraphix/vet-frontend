@@ -76,6 +76,7 @@ export const authOptions: NextAuthOptions = {
         loginId: token.loginId ?? '',
         role: token.role ?? '',
       };
+      session.accessToken = typeof token.springAccessToken === 'string' ? token.springAccessToken : '';
       return session;
     },
   },

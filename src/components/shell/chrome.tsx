@@ -344,16 +344,33 @@ export function PrimaryButton({
   );
 }
 
-export function PetFacts() {
+export function PetFacts({
+  name = '',
+  symptoms = '',
+  method = '',
+}: {
+  name?: string;
+  symptoms?: string;
+  method?: string;
+}) {
+  const pet = name.trim() || '반려동물';
+  const symptom = symptoms.trim();
+  const channel = method === 'video' ? '화상' : method === 'voice' ? '음성' : method === 'chat' ? '채팅' : method.trim();
   return (
     <p className="text-sm leading-6 text-[#4e3b3d]">
-      종류: 말티즈 · 이름: 초코
-      <br />
-      나이: 5세 · 성별: 여아 (중성화x)
-      <br />
-      체중: 3kg · 증상: 호흡기
-      <br />
-      상담 방식: 화상+채팅
+      이름: {pet}
+      {symptom ? (
+        <>
+          <br />
+          증상: {symptom}
+        </>
+      ) : null}
+      {channel ? (
+        <>
+          <br />
+          상담 방식: {channel}
+        </>
+      ) : null}
     </p>
   );
 }

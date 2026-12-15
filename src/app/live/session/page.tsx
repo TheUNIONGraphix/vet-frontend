@@ -8,7 +8,7 @@ function SessionBody() {
   const params = useSearchParams();
   const mode = params.get('mode');
   const allowed = mode === 'video' || mode === 'chat' || mode === 'voice' || mode === 'both' || mode === 'thread' ? mode : 'both';
-  return <SessionScreen mode={allowed} roomId={params.get('room') ?? ''} name={params.get('name') ?? '초코'} />;
+  return <SessionScreen mode={allowed} roomId={params.get('room') ?? ''} name={params.get('name') ?? '반려동물'} />;
 }
 
 export default function Page() {

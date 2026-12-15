@@ -9,13 +9,32 @@ import {
   vetOwns,
   type VetActor,
 } from '@/lib/matchRequests';
+import { listRemoteOffers } from '@/lib/remoteOffers';
+import { readVetActor } from '@/lib/vetActor';
+
+export async function vetAccessToken() {
+  const signed = await currentSession();
+  if (signed?.accessToken) return signed.accessToken;
+  const fallback = await readVetActor().catch(() => null);
+  return fallback?.accessToken ?? '';
+}
 
 export async function currentVet(): Promise<VetActor | null> {
+  const signed = await currentSession();
+  if (!signed) return null;
+  return { accountId: signed.accountId, name: signed.name };
+}
+
+async function currentSession() {
   try {
     const session = await getServerSession(authOptions);
     const user = session?.user;
-    if (!user?.id) return null;
-    return { accountId: user.id, name: user.name ?? '' };
+    if (!session || !user?.id) return null;
+    return {
+      accountId: user.id,
+      name: user.name ?? '',
+      accessToken: session.accessToken ?? '',
+    };
   } catch {
     return null;
   }
@@ -25,41 +44,82 @@ function owned<T extends { vetAccountId?: string | null; vetName?: string | null
   return rows.filter((row) => vetOwns(row, actor));
 }
 
-async function incomingFor(actor: VetActor) {
-  if (await vetHasOpenConsult(actor)) return [];
-  const [assigned, queued] = await Promise.all([listWaitingMatches(), listQueuedOffers()]);
+async function incomingFor(actor: VetActor, accessToken: string) {
+  const remotePromise = listRemoteOffers(accessToken).catch(() => []);
+  const busy = await vetHasOpenConsult(actor).catch(() => false);
+  if (busy) {
+    await remotePromise;
+    return [];
+  }
+  const [assigned, queued, remote] = await Promise.all([
+    listWaitingMatches().catch(() => []),
+    listQueuedOffers().catch(() => []),
+    remotePromise,
+  ]);
   const offers = queued
     .filter((row) => !row.declinedVetUuids.includes(actor.accountId))
     .map(({ declinedVetUuids, ...row }) => {
       void declinedVetUuids;
       return row;
     });
-  return [...owned(assigned, actor), ...offers];
+  const local = [...owned(assigned, actor), ...offers];
+  const known = new Set(local.map((row) => row.requestUuid));
+  const arrived = remote
+    .filter((row) => !known.has(row.requestUuid))
+    .map((row) => ({
+      requestUuid: row.requestUuid,
+      roomId: '',
+      petName: row.petName || '반려동물',
+      symptoms: row.symptoms,
+      department: '',
+      method: row.method,
+      vetUuid: '',
+      vetAccountId: actor.accountId,
+      vetName: actor.name,
+      hospitalName: '',
+      createdAt: new Date().toISOString(),
+    }));
+  return [...local, ...arrived];
+}
+
+async function incomingActor() {
+  const signed = await currentSession();
+  if (signed?.accessToken) return { actor: signed, accessToken: signed.accessToken };
+  const fallback = await readVetActor().catch(() => null);
+  if (fallback?.accessToken) {
+    return {
+      actor: { accountId: fallback.accountId, name: fallback.name || signed?.name || '' },
+      accessToken: fallback.accessToken,
+    };
+  }
+  if (!signed) return null;
+  return { actor: signed, accessToken: '' };
 }
 
 export async function readIncomingConsults() {
-  const actor = await currentVet();
-  if (!actor) return null;
+  const current = await incomingActor();
+  if (!current) return null;
   try {
-    return await incomingFor(actor);
+    return await incomingFor(current.actor, current.accessToken);
   } catch {
     return [];
   }
 }
 
 export async function readConsultDesk() {
-  const actor = await currentVet();
-  if (!actor) return null;
-  try {
-    const [history, open, waiting] = await Promise.all([
-      listConsultedRooms().then((rows) => owned(rows, actor)),
-      listLiveRooms('open').then((rows) => owned(rows, actor)),
-      incomingFor(actor),
-    ]);
-    return { history, open, waiting };
-  } catch {
-    return { history: [], open: [], waiting: [] };
-  }
+  const current = await incomingActor();
+  if (!current) return null;
+  const actor = current.actor;
+  const [history, open, waiting] = await Promise.all([
+    listConsultedRooms()
+      .then((rows) => owned(rows, actor))
+      .catch(() => []),
+    listLiveRooms('open')
+      .then((rows) => owned(rows, actor))
+      .catch(() => []),
+    incomingFor(actor, current.accessToken).catch(() => []),
+  ]);
+  return { history, open, waiting };
 }
 
 export async function readConsultFeed(roomId: string) {

@@ -1,7 +1,7 @@
 'use server';
 
 import type { ConsultMatchNotice } from '@/lib/consultMatchNotice';
-import { currentVet } from '@/lib/consultQueries';
+import { currentVet, vetAccessToken } from '@/lib/consultQueries';
 import { endLiveRoom, isRoomId, sendVetMessage } from '@/lib/liveRooms';
 import { listRecentMatchNotices } from '@/lib/matchEventBus';
 import { startMatchEventConsumer } from '@/lib/matchEventConsumer';
@@ -38,7 +38,7 @@ export async function acceptWaitingConsult(requestUuid: string) {
     return { ok: false as const, message: '로그인 후 다시 시도해 주세요.' };
   }
   try {
-    const result = await acceptMatchRequest(requestUuid, actor);
+    const result = await acceptMatchRequest(requestUuid, actor, await vetAccessToken());
     if (!result.ok) return { ok: false as const, message: result.message };
     return {
       ok: true as const,

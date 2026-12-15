@@ -13,8 +13,17 @@ export async function readVetActor(): Promise<VetActor | null> {
   const secret = readServerEnv('NEXTAUTH_SECRET') || readServerEnv('AUTH_SECRET');
   if (!secret) return null;
   try {
+    const headerStore = await headers();
+    const cookieStore = await cookies();
+    const cookieHeader = cookieStore
+      .getAll()
+      .map((item) => `${item.name}=${item.value}`)
+      .join('; ');
     const token = await getToken({
-      req: { cookies: await cookies(), headers: await headers() } as never,
+      req: {
+        headers: { cookie: cookieHeader || headerStore.get('cookie') || '' },
+        cookies: Object.fromEntries(cookieStore.getAll().map((item) => [item.name, item.value])),
+      } as never,
       secret,
       cookieName: VET_SESSION_COOKIE,
     });

@@ -57,7 +57,7 @@ export async function GET(request: Request) {
         })
         .catch(() => undefined);
       timer = setInterval(() => write(`: ping\n\n`), 15000);
-      refresh = setInterval(() => publish(), 3000);
+      refresh = setInterval(() => publish(), 1000);
       request.signal.addEventListener('abort', closeStream, { once: true });
 
       function closeStream() {

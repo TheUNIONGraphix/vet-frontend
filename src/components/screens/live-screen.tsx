@@ -484,6 +484,7 @@ function ConsultChatPane({ room, onBack }: { room: ConsultedRoom; onBack: () => 
       ) : (
         <VideoDesk
           name={room.petName}
+          symptoms={room.symptoms}
           elapsed={elapsed}
           options={options}
           channel={channel}
@@ -533,7 +534,7 @@ const secondarySplitClass =
   'flex h-14 flex-1 items-center justify-center rounded-2xl border border-[#e4d8d4] bg-[#fffdfa] text-[15px] leading-[22px] font-bold text-[#77565e]';
 const controlIconClass = 'size-[18px] text-white';
 
-export function SessionScreen({ mode, name = '초코', roomId = '' }: { mode: SessionMode; name?: string; roomId?: string }) {
+export function SessionScreen({ mode, name = '반려동물', roomId = '' }: { mode: SessionMode; name?: string; roomId?: string }) {
   const router = useRouter();
   const elapsed = useSessionClock();
   const [modal, setModal] = useState<Modal>(null);
@@ -801,6 +802,7 @@ function VoiceDesk({
 
 function VideoDesk({
   name,
+  symptoms = '',
   elapsed,
   options,
   channel,
@@ -811,6 +813,7 @@ function VideoDesk({
   onGuardian,
 }: {
   name: string;
+  symptoms?: string;
   elapsed: string;
   options: { id: SessionChannel; label: string }[];
   channel: SessionChannel;
@@ -844,7 +847,7 @@ function VideoDesk({
           <div className="sticky top-0 z-10 bg-[#faf6f2] pb-1">
             <MethodSwitch options={options} channel={channel} onChannel={onChannel} />
           </div>
-          <PetCard name={name} ended={false} collapsible />
+          <PetCard name={name} symptoms={symptoms} method={channel} ended={false} collapsible />
           {fullscreen ? <div className="min-h-[240px] flex-1" /> : stage}
         </div>
       </div>
@@ -1215,7 +1218,19 @@ function ChatComposer({ onSend }: { onSend: (text: string) => void }) {
   );
 }
 
-function PetCard({ name, ended, collapsible = false }: { name: string; ended: boolean; collapsible?: boolean }) {
+function PetCard({
+  name,
+  symptoms = '',
+  method = '',
+  ended,
+  collapsible = false,
+}: {
+  name: string;
+  symptoms?: string;
+  method?: string;
+  ended: boolean;
+  collapsible?: boolean;
+}) {
   const [open, setOpen] = useState(true);
   const status = ended ? '상담완료' : '상담중';
 
@@ -1263,7 +1278,7 @@ function PetCard({ name, ended, collapsible = false }: { name: string; ended: bo
         ) : null}
       </div>
       <div className="mt-2.5 border-t border-[#f3ebe7] pt-2.5">
-        <PetFacts />
+        <PetFacts name={name} symptoms={symptoms} method={method} />
       </div>
     </section>
   );
@@ -1322,7 +1337,7 @@ export function RequestBanner() {
   return (
     <article className={`p-4 ${cardClass}`}>
       <p className="font-bold">상담 요청이 도착했습니다.</p>
-      <p className="mt-2 text-sm leading-6">이름: 초코 · 종류: 말티즈 · 나이: 5세 · 성별: 여아 (중성화x) · 체중: 3kg</p>
+      <PetFacts />
       <div className="mt-3 grid grid-cols-2 gap-2">
         <Link href="/home" className="flex h-12 items-center justify-center rounded-xl border border-[#e6d8d2] bg-white font-bold">
           거절

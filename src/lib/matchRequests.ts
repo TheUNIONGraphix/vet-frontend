@@ -1,4 +1,6 @@
+import { loadVetWorkplace } from '@/lib/clinicProfile';
 import { vetPrisma } from '@/lib/prisma';
+import { acceptRemoteOffer } from '@/lib/remoteOffers';
 
 const requestUuidPattern =
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -118,9 +120,81 @@ function roomResult(match: {
   };
 }
 
-export async function acceptMatchRequest(requestUuid: string, actor: VetActor) {
-  const match = await vetPrisma.consultRoom.findUnique({ where: { requestUuid } });
+async function acceptingVet(actor: VetActor, accessToken: string) {
+  if (!accessToken) {
+    return { vetName: actor.name, hospitalName: '', hospitalAddress: '', vetSpecialty: '' };
+  }
+  const workplace = await loadVetWorkplace(actor.accountId, accessToken).catch(() => null);
+  const profile = workplace && workplace.ok ? workplace.profile : null;
+  return {
+    vetName: profile?.name || actor.name,
+    hospitalName: profile?.hospital?.name ?? '',
+    hospitalAddress: profile?.hospital?.address ?? '',
+    vetSpecialty: profile?.specialty || profile?.major || '',
+  };
+}
+
+async function acceptRemoteMatch(requestUuid: string, actor: VetActor, accessToken: string) {
+  const busy = await vetHasOpenConsult(actor).catch(() => false);
+  if (busy) {
+    return { ok: false as const, status: 409, message: '진행 중인 상담이 있어 새 요청을 받을 수 없습니다.' };
+  }
+  const accepted = await acceptRemoteOffer(accessToken, requestUuid);
+  if (!accepted.ok) return { ok: false as const, status: 409, message: accepted.message };
+  const identity = await acceptingVet(actor, accessToken);
+  const petName = accepted.offer.petName || '반려동물';
+  try {
+    const room = await vetPrisma.consultRoom.upsert({
+      where: { requestUuid },
+      create: {
+        requestUuid,
+        accountId: '',
+        petId: '',
+        method: accepted.offer.method,
+        status: 'open',
+        petName,
+        symptoms: accepted.offer.symptoms,
+        vetAccountId: actor.accountId,
+        vetName: identity.vetName,
+        vetSpecialty: identity.vetSpecialty || null,
+        hospitalName: identity.hospitalName || null,
+        hospitalAddress: identity.hospitalAddress || null,
+      },
+      update: {
+        status: 'open',
+        method: accepted.offer.method,
+        ...(accepted.offer.symptoms ? { symptoms: accepted.offer.symptoms } : {}),
+        ...(accepted.offer.petName ? { petName: accepted.offer.petName } : {}),
+        vetAccountId: actor.accountId,
+        vetName: identity.vetName,
+        ...(identity.vetSpecialty ? { vetSpecialty: identity.vetSpecialty } : {}),
+        ...(identity.hospitalName ? { hospitalName: identity.hospitalName } : {}),
+        ...(identity.hospitalAddress ? { hospitalAddress: identity.hospitalAddress } : {}),
+      },
+    });
+    return roomResult(room);
+  } catch {
+    return {
+      ok: true as const,
+      roomId: requestUuid,
+      petName,
+      symptoms: accepted.offer.symptoms,
+      method: accepted.offer.method,
+      vetName: identity.vetName,
+      hospitalName: identity.hospitalName,
+    };
+  }
+}
+
+export async function acceptMatchRequest(requestUuid: string, actor: VetActor, accessToken = '') {
+  let match: Awaited<ReturnType<typeof vetPrisma.consultRoom.findUnique>> = null;
+  try {
+    match = await vetPrisma.consultRoom.findUnique({ where: { requestUuid } });
+  } catch {
+    match = null;
+  }
   if (!match || match.status === 'cancelled') {
+    if (accessToken) return acceptRemoteMatch(requestUuid, actor, accessToken);
     return { ok: false as const, status: 404, message: '매칭 요청이 없습니다.' };
   }
   if (match.status === 'queued' && !match.vetUuid && !match.vetAccountId) {
@@ -130,14 +204,26 @@ export async function acceptMatchRequest(requestUuid: string, actor: VetActor) {
     if (await vetHasOpenConsult(actor)) {
       return { ok: false as const, status: 409, message: '진행 중인 상담이 있어 새 요청을 받을 수 없습니다.' };
     }
+    const identity = await acceptingVet(actor, accessToken);
     const claimed = await vetPrisma.consultRoom.updateMany({
       where: { requestUuid, status: 'queued', vetUuid: null, vetAccountId: null },
-      data: { status: 'open', vetAccountId: actor.accountId, vetName: actor.name || match.vetName },
+      data: {
+        status: 'open',
+        vetAccountId: actor.accountId,
+        vetName: identity.vetName || match.vetName,
+        ...(identity.vetSpecialty ? { vetSpecialty: identity.vetSpecialty } : {}),
+        ...(identity.hospitalName ? { hospitalName: identity.hospitalName } : {}),
+        ...(identity.hospitalAddress ? { hospitalAddress: identity.hospitalAddress } : {}),
+      },
     });
     if (claimed.count !== 1) {
       return { ok: false as const, status: 409, message: '다른 수의사가 이미 수락했습니다.' };
     }
-    return roomResult({ ...match, vetName: actor.name || match.vetName });
+    return roomResult({
+      ...match,
+      vetName: identity.vetName || match.vetName,
+      hospitalName: identity.hospitalName || match.hospitalName,
+    });
   }
   if (!vetOwns(match, actor)) {
     return { ok: false as const, status: 403, message: '이 상담 요청의 담당 수의사가 아닙니다.' };
