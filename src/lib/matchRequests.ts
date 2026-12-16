@@ -162,13 +162,6 @@ async function acceptRemoteMatch(
   accessToken: string,
   offerId = '',
 ) {
-  const busy = await Promise.race([
-    vetHasOpenConsult(actor).catch(() => false),
-    new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 1500)),
-  ]);
-  if (busy) {
-    return { ok: false as const, status: 409, message: '진행 중인 상담이 있어 새 요청을 받을 수 없습니다.' };
-  }
   const accepted = await acceptRemoteOffer(accessToken, requestUuid, offerId);
   if (!accepted.ok) return { ok: false as const, status: 409, message: accepted.message };
   const existing = await findNativeRoomByRequest(requestUuid).catch(() => null);
@@ -286,9 +279,6 @@ export async function acceptMatchRequest(
     if ((match.declinedVetUuids ?? []).includes(actor.accountId)) {
       return { ok: false as const, status: 403, message: '이미 거절한 상담 요청입니다.' };
     }
-    if (await vetHasOpenConsult(actor)) {
-      return { ok: false as const, status: 409, message: '진행 중인 상담이 있어 새 요청을 받을 수 없습니다.' };
-    }
     const identity = await acceptingVet(actor, accessToken);
     const vetName = identity.vetName || actor.name || match.vetName || '수의사';
     const claimed = await vetPrisma.consultRoom.updateMany({
@@ -319,22 +309,6 @@ export async function acceptMatchRequest(
   }
   if (match.status !== 'waiting') {
     return { ok: false as const, status: 409, message: '이미 처리된 매칭입니다.' };
-  }
-  if (await vetHasOpenConsult(actor)) {
-    await vetPrisma.consultRoom.updateMany({
-      where: waitingFor(requestUuid, actor),
-      data: {
-        status: 'queued',
-        vetUuid: null,
-        vetAccountId: null,
-        vetName: null,
-        vetSpecialty: null,
-        hospitalUuid: null,
-        hospitalName: null,
-        hospitalAddress: null,
-      },
-    });
-    return { ok: false as const, status: 409, message: '진행 중인 상담이 있어 새 요청을 받을 수 없습니다.' };
   }
   const claimed = await vetPrisma.consultRoom.updateMany({
     where: waitingFor(requestUuid, actor),

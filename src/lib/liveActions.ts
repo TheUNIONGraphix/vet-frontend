@@ -15,7 +15,6 @@ import {
   isRequestUuid,
   rejectMatchRequest,
   vetCanAccessRoom,
-  vetHasOpenConsult,
   vetOwns,
 } from '@/lib/matchRequests';
 import { releaseRemoteAssignment, declineRemoteOffer } from '@/lib/remoteOffers';
@@ -25,10 +24,8 @@ export async function pullMatchNotices(seenIds: string[]) {
   if (!actor) return [] as ConsultMatchNotice[];
   void startMatchEventConsumer().catch(() => undefined);
   const seen = new Set(seenIds.filter((id) => id).slice(-80));
-  const busy = await vetHasOpenConsult(actor).catch(() => false);
   return listRecentMatchNotices().filter((event) => {
     if (!event.eventId || seen.has(event.eventId) || !vetOwns(event, actor)) return false;
-    if (busy && event.type === 'waiting') return false;
     return true;
   });
 }

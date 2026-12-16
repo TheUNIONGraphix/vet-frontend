@@ -6,7 +6,6 @@ import {
   listOpenRequestUuids,
   listWaitingMatches,
   vetCanAccessRoom,
-  vetHasOpenConsult,
   vetOwns,
   type VetActor,
 } from '@/lib/matchRequests';
@@ -62,14 +61,12 @@ function within<T>(promise: Promise<T>, ms: number, fallback: T) {
 }
 
 async function incomingFor(actor: VetActor, accessToken: string) {
-  const [remote, assigned, queued, busy, openIds] = await Promise.all([
+  const [remote, assigned, queued, openIds] = await Promise.all([
     listRemoteOffers(accessToken).catch(() => []),
     within(listWaitingMatches().catch(() => []), 1200, []),
     within(listQueuedOffers().catch(() => []), 1200, []),
-    within(vetHasOpenConsult(actor).catch(() => false), 1200, false),
     within(listOpenRequestUuids().catch(() => [] as string[]), 1200, [] as string[]),
   ]);
-  if (busy) return [];
   const taken = new Set(openIds);
   const offers = queued
     .filter((row) => !taken.has(row.requestUuid) && !row.declinedVetUuids.includes(actor.accountId))
