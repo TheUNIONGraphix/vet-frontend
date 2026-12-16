@@ -1,5 +1,6 @@
 import {
   addNativeMessage,
+  consultPartnerTyping,
   endNativeRoom,
   findNativeRoomById,
   findNativeRoomByRequest,
@@ -116,6 +117,7 @@ export async function readLiveFeed(roomId: string) {
     messages: room?.status === 'cancelled' ? [] : await listLiveMessages(roomId),
     ended: room?.status === 'ended',
     cancelled: room?.status === 'cancelled',
+    partnerTyping: await consultPartnerTyping(roomId, 'caregiver').catch(() => false),
   };
 }
 
