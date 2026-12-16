@@ -3,9 +3,9 @@ import { authOptions } from '@/lib/authOptions';
 import { isRoomId, listConsultedRooms, listLiveRooms, readLiveFeed } from '@/lib/liveRooms';
 import {
   listQueuedOffers,
+  listOpenRequestUuids,
   listWaitingMatches,
   vetCanAccessRoom,
-  vetHasOpenConsult,
   vetOwns,
   type VetActor,
 } from '@/lib/matchRequests';
@@ -61,49 +61,43 @@ function within<T>(promise: Promise<T>, ms: number, fallback: T) {
 }
 
 async function incomingFor(actor: VetActor, accessToken: string) {
-  const remotePromise = listRemoteOffers(accessToken).catch(() => []);
-  const localPromise = Promise.all([
-    listWaitingMatches().catch(() => []),
-    listQueuedOffers().catch(() => []),
-    within(vetHasOpenConsult(actor).catch(() => false), 800, false),
+  const [remote, assigned, queued, openIds] = await Promise.all([
+    listRemoteOffers(accessToken).catch(() => []),
+    within(listWaitingMatches().catch(() => []), 1200, []),
+    within(listQueuedOffers().catch(() => []), 1200, []),
+    within(listOpenRequestUuids().catch(() => [] as string[]), 1200, [] as string[]),
   ]);
-  const remote = await remotePromise;
-  const snapshot = await Promise.race([
-    localPromise,
-    new Promise<null>((resolve) => setTimeout(() => resolve(null), 800)),
-  ]);
-  const assigned = snapshot?.[0] ?? [];
-  const queued = snapshot?.[1] ?? [];
-  const busy = snapshot?.[2] ?? false;
-  if (busy) return [];
+  const taken = new Set(openIds);
   const offers = queued
-    .filter((row) => !row.declinedVetUuids.includes(actor.accountId))
+    .filter((row) => !taken.has(row.requestUuid) && !row.declinedVetUuids.includes(actor.accountId))
     .map(({ declinedVetUuids, ...row }) => {
       void declinedVetUuids;
       return row;
     });
-  const saved = [...owned(assigned, actor), ...offers];
-  const known = new Set(saved.map((row) => row.requestUuid));
-  const now = Date.now();
-  const arrived = [...remote]
-    .reverse()
-    .filter((row) => !known.has(row.requestUuid))
-    .map((row, index) => ({
-      requestUuid: row.requestUuid,
-      roomId: '',
-      petName: row.petName || '반려동물',
-      symptoms: row.symptoms,
-      department: '',
-      method: row.method,
-      vetUuid: '',
-      vetAccountId: actor.accountId,
-      vetName: actor.name,
-      hospitalName: '',
-      createdAt: new Date(now - index).toISOString(),
-    }));
-  return [...saved, ...arrived].sort(
-    (left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt),
+  const saved = [...owned(assigned, actor), ...offers].filter(
+    (row, index, rows) =>
+      !taken.has(row.requestUuid) && rows.findIndex((item) => item.requestUuid === row.requestUuid) === index,
   );
+  const savedOldest = [...saved].sort(
+    (left, right) => Date.parse(left.createdAt) - Date.parse(right.createdAt),
+  );
+  if (savedOldest.length > 0) return [savedOldest[0]];
+  const nextRemote = remote.find((row) => !taken.has(row.requestUuid));
+  if (!nextRemote) return [];
+  return [{
+    requestUuid: nextRemote.requestUuid,
+    offerId: nextRemote.offerId,
+    roomId: '',
+    petName: nextRemote.petName || '반려동물',
+    symptoms: nextRemote.symptoms,
+    department: '',
+    method: nextRemote.method,
+    vetUuid: '',
+    vetAccountId: actor.accountId,
+    vetName: actor.name,
+    hospitalName: '',
+    createdAt: new Date().toISOString(),
+  }];
 }
 
 async function incomingActor() {
@@ -152,6 +146,6 @@ export async function readConsultFeed(roomId: string) {
   try {
     return await readLiveFeed(roomId);
   } catch {
-    return { messages: [], ended: false, cancelled: false };
+    return { messages: [], ended: false, cancelled: false, partnerTyping: false };
   }
 }

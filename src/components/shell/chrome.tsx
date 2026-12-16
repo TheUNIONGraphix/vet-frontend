@@ -4,21 +4,37 @@ import { useState, type ReactNode } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { signOut } from 'next-auth/react';
-import { Bell, CalendarDays, Check, ChevronLeft, Home, MessageCircle, Stethoscope, UserRound } from 'lucide-react';
+import { Bell, CalendarDays, Check, ChevronLeft, Home, LogOut, MessageCircle, Star, Stethoscope, UserRound } from 'lucide-react';
 import { useConsultAlerts } from '@/components/shell/consult-alert';
 import { profileCaption, useWorkspaceProfile } from '@/components/shell/vet-profile';
 
 export type VetTab = 'home' | 'schedule' | 'live' | 'community' | 'me';
 
-const TABS: { id: VetTab; href: string; label: string; icon: typeof Home }[] = [
-  { id: 'home', href: '/home', label: '홈', icon: Home },
-  { id: 'schedule', href: '/schedule', label: '예약일정관리', icon: CalendarDays },
-  { id: 'live', href: '/live', label: '실시간상담관리', icon: Stethoscope },
-  { id: 'community', href: '/community', label: '커뮤니티', icon: MessageCircle },
-  { id: 'me', href: '/me', label: '마이페이지', icon: UserRound },
+const TABS: { id: VetTab; href: string; label: string; short: string; icon: typeof Home }[] = [
+  { id: 'home', href: '/home', label: '홈', short: '홈', icon: Home },
+  { id: 'schedule', href: '/schedule', label: '예약 일정', short: '일정', icon: CalendarDays },
+  { id: 'live', href: '/live', label: '실시간 상담', short: '상담', icon: Stethoscope },
+  { id: 'community', href: '/community', label: '커뮤니티', short: '커뮤니티', icon: MessageCircle },
+  { id: 'me', href: '/me', label: '마이페이지', short: '마이', icon: UserRound },
 ];
 
 export const cardClass = 'rounded-[22px] border border-[#e6d8d2] bg-[#fffcf9]';
+
+export function ScoreStars({ score }: { score: number }) {
+  const filled = Math.max(0, Math.min(5, Math.round(score)));
+  return (
+    <span className="inline-flex items-center gap-0.5" aria-label={`평점 ${score}`}>
+      {[1, 2, 3, 4, 5].map((value) => (
+        <Star
+          key={value}
+          size={14}
+          aria-hidden
+          className={value <= filled ? 'fill-[#c47b3a] text-[#c47b3a]' : 'text-[#e6d8d2]'}
+        />
+      ))}
+    </span>
+  );
+}
 
 export const authFieldClass =
   'h-14 w-full rounded-xl border border-[#e6d8d2] bg-white px-3.5 text-[16px] leading-6 text-[#4e3b3d] outline-none placeholder:text-[#8d7266] focus-visible:border-[#e6d8d2] focus-visible:shadow-[0_0_0_3px_#f7e7db]';
@@ -47,7 +63,7 @@ export function Screen({
           <div
             className={`mx-auto flex min-h-full w-full min-w-0 flex-col ${
               fluid ? '' : 'md:max-w-[880px] lg:max-w-6xl'
-            }`}
+            } ${tab ? 'pb-28 lg:pb-8' : ''}`}
           >
             {children}
           </div>
@@ -151,25 +167,27 @@ export function TabBar({ active }: { active: VetTab }) {
   return (
     <nav
       aria-label="하단 메뉴"
-      className="grid shrink-0 grid-cols-5 border-t border-[#e6d8d2] bg-white lg:hidden"
+      className="pointer-events-none absolute inset-x-0 bottom-4 z-30 flex justify-center px-4 lg:hidden"
     >
-      {TABS.map((tab) => {
-        const Icon = tab.icon;
-        const on = tab.id === active;
-        return (
-          <Link
-            key={tab.id}
-            href={tab.href}
-            aria-current={on ? 'page' : undefined}
-            className={`flex min-w-0 flex-col items-center justify-center gap-1 px-0.5 py-2 text-center text-[11px] leading-[13px] font-bold md:text-xs md:leading-4 ${
-              on ? 'text-[#4e3b3d]' : 'text-[#8d7266]'
-            }`}
-          >
-            <Icon size={22} strokeWidth={on ? 2.4 : 1.8} className="shrink-0" />
-            <span className="w-full wrap-anywhere">{tab.label}</span>
-          </Link>
-        );
-      })}
+      <div className="pointer-events-auto grid h-[68px] w-full max-w-[420px] grid-cols-5 overflow-hidden rounded-[28px] bg-white/95 shadow-[0_12px_28px_rgba(42,36,34,0.2)] backdrop-blur-md">
+        {TABS.map((tab) => {
+          const Icon = tab.icon;
+          const on = tab.id === active;
+          return (
+            <Link
+              key={tab.id}
+              href={tab.href}
+              aria-current={on ? 'page' : undefined}
+              className={`flex min-w-0 flex-col items-center justify-center gap-1 px-0.5 text-center text-[11px] leading-4 font-bold ${
+                on ? 'text-[#4e3b3d]' : 'text-[#8d7266]'
+              }`}
+            >
+              <Icon size={22} strokeWidth={on ? 2.4 : 1.8} className="shrink-0" />
+              <span className="truncate">{tab.short}</span>
+            </Link>
+          );
+        })}
+      </div>
     </nav>
   );
 }
@@ -224,7 +242,10 @@ export function LogoutButton({ className }: { className?: string }) {
       }}
       className={className}
     >
-      {pending ? '로그아웃 중' : '로그아웃'}
+      <span className="inline-flex items-center justify-center gap-2">
+        <LogOut size={16} aria-hidden />
+        {pending ? '로그아웃 중' : '로그아웃'}
+      </span>
     </button>
   );
 }

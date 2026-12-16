@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { Building2, Clock3, MapPin, Pencil, Phone, Stethoscope } from 'lucide-react';
 import { LogoutButton, Screen, ScreenHeader, cardClass } from '@/components/shell/chrome';
 import type { VetWorkplace } from '@/lib/clinicProfile';
 
@@ -49,13 +50,17 @@ function ProfileBody({ profile }: { profile: VetWorkplace }) {
         </div>
         <Link
           href="/me/edit"
-          className="flex h-11 items-center justify-center rounded-xl bg-[#4e3b3d] px-5 text-sm font-bold text-white"
+          className="flex h-11 items-center gap-2 rounded-xl bg-[#4e3b3d] px-5 text-sm font-bold text-white"
         >
+          <Pencil size={16} aria-hidden />
           정보 수정
         </Link>
       </section>
       <section className={cardClass}>
-        <h2 className="border-b border-[#f3ebe7] px-4 py-3.5 text-sm font-bold">수의사 정보</h2>
+        <h2 className="flex items-center gap-2 border-b border-[#f3ebe7] px-4 py-3.5 text-sm font-bold">
+          <Stethoscope size={16} aria-hidden />
+          수의사 정보
+        </h2>
         <Row label="성명" value={profile.name} />
         <Row label="전공" value={profile.major} />
         <Row label="진료분야" value={profile.specialty} />
@@ -72,7 +77,10 @@ function HospitalCard({ profile }: { profile: VetWorkplace }) {
   const hospital = profile.hospital;
   return (
     <section className={cardClass}>
-      <h2 className="border-b border-[#f3ebe7] px-4 py-3.5 text-sm font-bold">소속 병원</h2>
+      <h2 className="flex items-center gap-2 border-b border-[#f3ebe7] px-4 py-3.5 text-sm font-bold">
+        <Building2 size={16} aria-hidden />
+        소속 병원
+      </h2>
       {hospital ? (
         <>
           <div className="flex items-center gap-3 px-4 py-3.5">
@@ -92,11 +100,14 @@ function HospitalCard({ profile }: { profile: VetWorkplace }) {
               ) : null}
             </span>
           </div>
-          <Row label="주소" value={hospital.address || '미등록'} />
-          <Row label="전화" value={hospital.tel || '미등록'} />
+          <Row label="주소" value={hospital.address || '미등록'} icon={MapPin} />
+          <Row label="전화" value={hospital.tel || '미등록'} icon={Phone} />
           {hospital.hours.length > 0 ? (
             <div className="border-t border-[#f3ebe7] px-4 py-3.5">
-              <p className="text-sm text-[#8d7266]">진료시간</p>
+              <p className="flex items-center gap-1.5 text-sm text-[#8d7266]">
+                <Clock3 size={14} aria-hidden />
+                진료시간
+              </p>
               <ul className="mt-2 grid grid-cols-2 gap-x-4 gap-y-1">
                 {hospital.hours.map((hour) => (
                   <li key={hour.day} className="flex justify-between text-sm">
@@ -141,10 +152,21 @@ function Avatar({ name, photoUrl }: { name: string; photoUrl: string }) {
   );
 }
 
-function Row({ label, value }: { label: string; value: string }) {
+function Row({
+  label,
+  value,
+  icon: Icon,
+}: {
+  label: string;
+  value: string;
+  icon?: typeof MapPin;
+}) {
   return (
     <div className="flex items-start justify-between gap-4 border-t border-[#f3ebe7] px-4 py-3.5 first:border-t-0">
-      <span className="shrink-0 text-sm text-[#8d7266]">{label}</span>
+      <span className="flex shrink-0 items-center gap-1.5 text-sm text-[#8d7266]">
+        {Icon ? <Icon size={14} aria-hidden /> : null}
+        {label}
+      </span>
       <span className="text-right text-sm font-medium">{value}</span>
     </div>
   );

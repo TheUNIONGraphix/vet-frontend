@@ -1,8 +1,9 @@
 import { Suspense } from 'react';
-import type { Metadata } from 'next';
+import type { Metadata, Viewport } from 'next';
 import { Noto_Sans_KR } from 'next/font/google';
 import AuthShell from '@/components/providers/AuthShell';
 import { AppFrame } from '@/components/shell/desktop-stage';
+import { KeyboardViewport } from '@/components/shell/keyboard-viewport';
 import { VetProfileProvider, type VetHeaderProfile } from '@/components/shell/vet-profile';
 import { loadVetWorkplace } from '@/lib/clinicProfile';
 import { readVetActor } from '@/lib/vetActor';
@@ -19,10 +20,17 @@ export const metadata: Metadata = {
   description: '수의사 상담 전용',
 };
 
+export const viewport: Viewport = {
+  width: 'device-width',
+  initialScale: 1,
+  interactiveWidget: 'resizes-content',
+};
+
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="ko" className={`${notoSansKr.variable} h-dvh`}>
-      <body className="h-dvh min-h-0 font-sans antialiased text-[#4e3b3d]">
+    <html lang="ko" className={notoSansKr.variable}>
+      <body className="min-h-0 font-sans antialiased text-[#4e3b3d]">
+        <KeyboardViewport />
         <Suspense fallback={null}>
           <AuthShell>
             <Suspense fallback={<AppFrame>{children}</AppFrame>}>
