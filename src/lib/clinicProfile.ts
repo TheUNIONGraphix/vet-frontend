@@ -1,14 +1,48 @@
-import { MongoClient } from 'mongodb';
+import { consultDb } from '@/lib/consultMongo';
 import mysql from 'mysql2/promise';
 import { readServerEnv } from '@/lib/serverEnv';
 
-const photos = globalThis as typeof globalThis & { vetProfilePhotoMongo?: MongoClient };
+const PROFILE_TTL_MS = 30_000;
+const PHOTO_WAIT_MS = 800;
+const CLINIC_WAIT_MS = 2500;
 
-function photoCollection() {
-  const url = readServerEnv('DATABASE_URL');
-  if (!url) return null;
-  if (!photos.vetProfilePhotoMongo) photos.vetProfilePhotoMongo = new MongoClient(url);
-  return photos.vetProfilePhotoMongo;
+type ProfileResult = { ok: true; profile: VetWorkplace | null } | { ok: false; message: string };
+
+const runtime = globalThis as typeof globalThis & {
+  vetClinicPool?: mysql.Pool;
+  vetProfileCache?: Map<string, { at: number; value: ProfileResult }>;
+  vetProfileInflight?: Map<string, Promise<ProfileResult>>;
+  vetPhotoCache?: Map<string, string>;
+  vetPhotoInflight?: Map<string, Promise<string>>;
+};
+
+function profileCache() {
+  if (!runtime.vetProfileCache) runtime.vetProfileCache = new Map();
+  return runtime.vetProfileCache;
+}
+
+function profileInflight() {
+  if (!runtime.vetProfileInflight) runtime.vetProfileInflight = new Map();
+  return runtime.vetProfileInflight;
+}
+
+function photoCache() {
+  if (!runtime.vetPhotoCache) runtime.vetPhotoCache = new Map();
+  return runtime.vetPhotoCache;
+}
+
+function photoInflight() {
+  if (!runtime.vetPhotoInflight) runtime.vetPhotoInflight = new Map();
+  return runtime.vetPhotoInflight;
+}
+
+function rememberProfile(accountId: string, value: ProfileResult) {
+  if (value.ok) profileCache().set(accountId, { at: Date.now(), value });
+}
+
+function forgetProfile(accountId: string) {
+  profileCache().delete(accountId);
+  photoCache().delete(accountId);
 }
 
 export type HospitalHour = {
@@ -66,18 +100,28 @@ function clock(value: unknown) {
   return raw.length >= 5 ? raw.slice(0, 5) : raw;
 }
 
-async function connect() {
+export function getClinicPool() {
+  return clinicPool();
+}
+
+function clinicPool() {
   const user = readServerEnv('MYSQL_USERNAME');
   const password = readServerEnv('MYSQL_PASSWORD');
   if (!user) return null;
-  return mysql.createConnection({
-    host: readServerEnv('MYSQL_HOST') || '192.168.10.137',
-    port: Number(readServerEnv('MYSQL_PORT') || 3306),
-    user,
-    password,
-    database: 'svc_clinic',
-    connectTimeout: 4000,
-  });
+  if (!runtime.vetClinicPool) {
+    runtime.vetClinicPool = mysql.createPool({
+      host: readServerEnv('MYSQL_HOST') || '192.168.10.137',
+      port: Number(readServerEnv('MYSQL_PORT') || 3306),
+      user,
+      password,
+      database: 'svc_clinic',
+      connectTimeout: 1500,
+      connectionLimit: 4,
+      waitForConnections: true,
+      enableKeepAlive: true,
+    });
+  }
+  return runtime.vetClinicPool;
 }
 
 type RemoteWorkplace = {
@@ -105,6 +149,7 @@ async function loadRemoteWorkplace(
     response = await fetch(`${gatewayBase()}/clinic-service/api/clinic/veterinarians/me`, {
       headers: { Accept: 'application/json', Authorization: `Bearer ${accessToken}` },
       cache: 'no-store',
+      signal: AbortSignal.timeout(CLINIC_WAIT_MS),
     });
   } catch {
     return null;
@@ -145,22 +190,35 @@ async function loadRemoteWorkplace(
 export async function loadVetWorkplace(
   accountId: string,
   accessToken = '',
-): Promise<{ ok: true; profile: VetWorkplace | null } | { ok: false; message: string }> {
+): Promise<ProfileResult> {
+  const hit = profileCache().get(accountId);
+  if (hit && Date.now() - hit.at < PROFILE_TTL_MS) return hit.value;
+  const running = profileInflight().get(accountId);
+  if (running) return running;
+  const pending = loadVetWorkplaceFresh(accountId, accessToken).finally(() => {
+    profileInflight().delete(accountId);
+  });
+  profileInflight().set(accountId, pending);
+  return pending;
+}
+
+async function loadVetWorkplaceFresh(accountId: string, accessToken: string): Promise<ProfileResult> {
+  const photo = photoWithin(accountId);
   if (accessToken) {
     const remote = await loadRemoteWorkplace(accessToken);
     if (remote) {
-      if (remote.ok && remote.profile) {
-        remote.profile.photoUrl = photoUrl(await readPhotoMediaId(accountId));
-      }
+      if (remote.ok && remote.profile) remote.profile.photoUrl = photoUrl(await photo);
+      rememberProfile(accountId, remote);
       return remote;
     }
   }
-  const connection = await connect();
-  if (!connection) {
-    return { ok: false, message: '병원 데이터베이스에 연결할 설정이 없습니다.' };
+  const pool = clinicPool();
+  if (!pool) {
+    const missing = { ok: false as const, message: '병원 데이터베이스에 연결할 설정이 없습니다.' };
+    return missing;
   }
   try {
-    const [rows] = await connection.query(
+    const [rows] = await pool.query(
       `SELECT v.name, v.major, v.specialty, v.license_no, v.status, v.is_available,
               h.id AS hospital_id, h.name AS hospital_name, h.road_address, h.tel,
               h.region, h.si, h.gu, h.logo_url
@@ -172,13 +230,17 @@ export async function loadVetWorkplace(
       [accountId],
     );
     const row = (rows as Array<Record<string, unknown>>)[0];
-    if (!row) return { ok: true, profile: null };
+    if (!row) {
+      const empty = { ok: true as const, profile: null };
+      rememberProfile(accountId, empty);
+      return empty;
+    }
     const hospitalId = Number(row.hospital_id);
-    const hours = Number.isFinite(hospitalId) && hospitalId > 0 ? await loadHours(connection, hospitalId) : [];
+    const hours = Number.isFinite(hospitalId) && hospitalId > 0 ? await loadHours(pool, hospitalId) : [];
     const area = [row.region, row.si, row.gu].map(text).filter(Boolean).join(' ');
     const logo = text(row.logo_url);
-    return {
-      ok: true,
+    const loaded = {
+      ok: true as const,
       profile: {
         name: text(row.name),
         major: text(row.major),
@@ -186,7 +248,7 @@ export async function loadVetWorkplace(
         licenseNo: text(row.license_no),
         status: text(row.status),
         available: row.is_available === 1 || row.is_available === true,
-        photoUrl: photoUrl(await readPhotoMediaId(accountId)),
+        photoUrl: photoUrl(await photo),
         hospital: text(row.hospital_name)
           ? {
               name: text(row.hospital_name),
@@ -199,15 +261,15 @@ export async function loadVetWorkplace(
           : null,
       },
     };
+    rememberProfile(accountId, loaded);
+    return loaded;
   } catch {
     return { ok: false, message: '수의사 정보를 불러오지 못했습니다.' };
-  } finally {
-    await connection.end();
   }
 }
 
-async function loadHours(connection: mysql.Connection, hospitalId: number) {
-  const [rows] = await connection.query(
+async function loadHours(pool: mysql.Pool, hospitalId: number) {
+  const [rows] = await pool.query(
     `SELECT day_of_week, is_closed, open_time, close_time
      FROM hospital_hours
      WHERE hospital_id = ?
@@ -226,12 +288,39 @@ async function loadHours(connection: mysql.Connection, hospitalId: number) {
   });
 }
 
+function photoWithin(accountId: string) {
+  const known = photoCache().get(accountId);
+  if (known !== undefined) return Promise.resolve(known);
+  const running = photoInflight().get(accountId);
+  const pending =
+    running ??
+    readPhotoMediaId(accountId)
+      .then((id) => {
+        if (id) {
+          photoCache().set(accountId, id);
+          const hit = profileCache().get(accountId);
+          if (hit?.value.ok && hit.value.profile) hit.value.profile.photoUrl = photoUrl(id);
+        }
+        return id;
+      })
+      .finally(() => {
+        photoInflight().delete(accountId);
+      });
+  if (!running) photoInflight().set(accountId, pending);
+  return Promise.race([
+    pending,
+    new Promise<string>((resolve) => {
+      setTimeout(() => resolve(''), PHOTO_WAIT_MS);
+    }),
+  ]);
+}
+
 async function readPhotoMediaId(accountId: string) {
-  const client = photoCollection();
-  if (!client) return '';
+  if (!readServerEnv('DATABASE_URL')) return '';
   try {
-    await client.connect();
-    const row = await client.db().collection('vet_profile_photos').findOne({ accountUuid: accountId });
+    const row = await (await consultDb())
+      .collection('vet_profile_photos')
+      .findOne({ accountUuid: accountId });
     return text(row?.mediaId);
   } catch {
     return '';
@@ -239,18 +328,19 @@ async function readPhotoMediaId(accountId: string) {
 }
 
 export async function saveVetPhoto(accountId: string, mediaId: string) {
-  const client = photoCollection();
-  if (!client) return { ok: false as const, message: '프로필 사진을 저장할 수 없습니다.' };
+  if (!readServerEnv('DATABASE_URL')) {
+    return { ok: false as const, message: '프로필 사진을 저장할 수 없습니다.' };
+  }
   try {
-    await client.connect();
-    await client
-      .db()
+    await (await consultDb())
       .collection('vet_profile_photos')
       .updateOne(
         { accountUuid: accountId },
         { $set: { accountUuid: accountId, mediaId, updatedAt: new Date() } },
         { upsert: true },
       );
+    forgetProfile(accountId);
+    photoCache().set(accountId, mediaId);
     return { ok: true as const };
   } catch {
     return { ok: false as const, message: '프로필 사진을 저장하지 못했습니다.' };
@@ -272,6 +362,7 @@ async function saveRemoteWorkplace(
       },
       body: JSON.stringify(input),
       cache: 'no-store',
+      signal: AbortSignal.timeout(CLINIC_WAIT_MS),
     });
   } catch {
     return null;
@@ -293,12 +384,15 @@ export async function saveVetWorkplace(
 ) {
   if (accessToken) {
     const remote = await saveRemoteWorkplace(accessToken, input);
-    if (remote) return remote;
+    if (remote) {
+      if (remote.ok) forgetProfile(accountId);
+      return remote;
+    }
   }
-  const connection = await connect();
-  if (!connection) return { ok: false as const, message: '병원 데이터베이스에 연결할 설정이 없습니다.' };
+  const pool = clinicPool();
+  if (!pool) return { ok: false as const, message: '병원 데이터베이스에 연결할 설정이 없습니다.' };
   try {
-    const [result] = await connection.query(
+    const [result] = await pool.query(
       `UPDATE veterinarian
        SET name = ?, major = ?, specialty = ?, updated_at = NOW()
        WHERE account_uuid = ?`,
@@ -306,7 +400,7 @@ export async function saveVetWorkplace(
     );
     const changed = Number((result as { affectedRows?: number }).affectedRows) > 0;
     if (!changed) {
-      const [found] = await connection.query(
+      const [found] = await pool.query(
         'SELECT 1 AS ok FROM veterinarian WHERE account_uuid = ? LIMIT 1',
         [accountId],
       );
@@ -314,10 +408,9 @@ export async function saveVetWorkplace(
         return { ok: false as const, message: '수정할 수의사 정보가 없습니다.' };
       }
     }
+    forgetProfile(accountId);
     return { ok: true as const };
   } catch {
     return { ok: false as const, message: '수의사 정보를 저장하지 못했습니다.' };
-  } finally {
-    await connection.end();
   }
 }

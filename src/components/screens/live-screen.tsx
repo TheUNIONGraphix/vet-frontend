@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
@@ -16,6 +16,7 @@ import {
   Plus,
   Search,
   Send,
+  Star,
   SwitchCamera,
   Video,
   VideoOff,
@@ -29,6 +30,7 @@ import {
   reportEndedConsult,
   sendConsultLine,
 } from '@/lib/liveActions';
+import { publishConsultMethod, useConsultCall, useConsultMethod, useRemoteAudio } from '@/components/screens/consult-call';
 
 type WaitingRoom = {
   id: string;
@@ -67,6 +69,7 @@ export function LiveScreen() {
   const [historyQuery, setHistoryQuery] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [confirmId, setConfirmId] = useState<string | null>(null);
+  const [accepting, setAccepting] = useState(false);
   const [notice, setNotice] = useState('');
   const selected = rooms.find((room) => room.id === selectedId) ?? null;
   const confirmRoom = rooms.find((room) => room.id === confirmId && room.pending) ?? null;
@@ -86,11 +89,15 @@ export function LiveScreen() {
     notice?: { type?: string; petName?: string; requestUuid?: string; roomId?: string };
   };
   const latestDesk = useRef<DeskBody | null>(null);
+  const acceptedIds = useRef(new Set<string>());
   const paintDesk = useRef<(body: DeskBody, announce: boolean) => void>(() => {});
   paintDesk.current = (body, announce) => {
     const history = Array.isArray(body.history) ? body.history : [];
     const open = Array.isArray(body.open) ? body.open : [];
-    const waiting = receivingNow.current && Array.isArray(body.waiting) ? body.waiting : [];
+    const waiting =
+      receivingNow.current && Array.isArray(body.waiting)
+        ? body.waiting.filter((item) => !acceptedIds.current.has(item.requestUuid))
+        : [];
     const pending = waiting.map(pendingFromMatch);
     const merged = mergeConsultRooms(history, open).filter(
       (room) => !pending.some((item) => item.id === room.id),
@@ -98,7 +105,7 @@ export function LiveScreen() {
     setRooms([...pending, ...merged]);
     if (!announce) return;
     const arrived = body.notice;
-    if (arrived?.type === 'waiting') {
+    if (arrived?.type === 'waiting' && !acceptedIds.current.has(arrived.requestUuid ?? '')) {
       setNotice(`${arrived.petName || '반려동물'} 보호자의 상담 요청이 도착했습니다.`);
     }
     if (arrived?.type === 'cancelled') {
@@ -141,13 +148,22 @@ export function LiveScreen() {
   async function acceptConfirmed() {
     const id = confirmId;
     const room = rooms.find((item) => item.id === id);
-    setConfirmId(null);
-    if (!id || !room?.pending) return;
+    if (!id || !room?.pending || accepting) return;
+    setAccepting(true);
     const body = await acceptWaitingConsult(id);
+    setAccepting(false);
     if (!body.ok) {
+      const duplicate = (body.message || '').includes('이미 수락');
+      if (duplicate) {
+        acceptedIds.current.add(id);
+        setConfirmId(null);
+        setRooms((current) => current.filter((item) => !(item.pending && item.id === id)));
+      }
       setNotice(body.message || '상담을 연결하지 못했습니다.');
       return;
     }
+    acceptedIds.current.add(id);
+    setConfirmId(null);
     const accepted: ConsultedRoom = {
       id: body.roomId,
       petName: body.petName || room.petName,
@@ -216,12 +232,13 @@ export function LiveScreen() {
               <p className="mt-2 text-sm leading-6 text-[#8d7266]">
                 {confirmRoom.petName} 보호자의 요청을 수락하면 상담이 바로 시작됩니다.
               </p>
+              {notice ? <p className="mt-3 text-sm font-bold text-[#c4513a]">{notice}</p> : null}
               <div className="mt-4 flex gap-2">
-                <button type="button" className={secondarySplitClass} onClick={() => setConfirmId(null)}>
+                <button type="button" className={secondarySplitClass} disabled={accepting} onClick={() => setConfirmId(null)}>
                   아니오
                 </button>
-                <button type="button" className={primarySplitClass} onClick={() => void acceptConfirmed()}>
-                  예
+                <button type="button" className={primarySplitClass} disabled={accepting} onClick={() => void acceptConfirmed()}>
+                  {accepting ? '연결 중' : '예'}
                 </button>
               </div>
             </div>
@@ -420,57 +437,100 @@ function ConsultChatPane({
   onFailed: (message: string) => void;
 }) {
   const [messages, setMessages] = useState<LogMessage[]>([]);
+  const [partnerTyping, setPartnerTyping] = useState(false);
   const [ended, setEnded] = useState(room.status !== 'open');
   const [channel, setChannel] = useState<SessionChannel>('chat');
+  const remoteMethod = useConsultMethod(room.id);
+  const preferred = useRef<SessionChannel | ''>('');
+  const chooseChannel = (next: SessionChannel) => {
+    preferred.current = next;
+    setChannel(next);
+    publishConsultMethod(room.id, next);
+  };
   const [modal, setModal] = useState<Modal>(null);
+  const [problem, setProblem] = useState('');
   const elapsed = useSessionClock();
   const options = ended ? [] : channelOptions('chat');
+  const holdFeed = useRef(0);
+  const messageCount = useRef(0);
+  const endedLocally = useRef(false);
+  messageCount.current = messages.length;
 
   useEffect(() => {
     setEnded(room.status !== 'open');
   }, [room.status]);
 
+  useEffect(() => {
+    if (endedLocally.current) return;
+    if (remoteMethod !== 'video' && remoteMethod !== 'voice' && remoteMethod !== 'chat') return;
+    if (preferred.current && preferred.current !== remoteMethod) return;
+    preferred.current = '';
+    setChannel(remoteMethod);
+  }, [remoteMethod]);
+
   const leave = useRef(onBack);
   leave.current = onBack;
+  const closing = useRef(false);
   useEffect(() => {
     const source = new EventSource(`/api/consult/rooms/${encodeURIComponent(room.id)}/events`);
     source.onmessage = (event) => {
-      let feed: { messages?: LogMessage[]; ended?: boolean; cancelled?: boolean };
+      let feed: { messages?: LogMessage[]; ended?: boolean; cancelled?: boolean; partnerTyping?: boolean };
       try {
         feed = JSON.parse(event.data) as typeof feed;
       } catch {
         return;
       }
-      if (feed.cancelled) {
-        leave.current();
-        return;
+      setPartnerTyping(feed.partnerTyping === true);
+      if ((feed.ended || feed.cancelled) && !endedLocally.current && !closing.current) {
+        closing.current = true;
+        setProblem(PARTNER_LEFT);
+        setEnded(true);
+        window.setTimeout(() => leave.current(), 1400);
       }
-      if (Array.isArray(feed.messages)) setMessages(feed.messages);
-      if (feed.ended) setEnded(true);
+      if (Array.isArray(feed.messages)) {
+        if (Date.now() < holdFeed.current && feed.messages.length < messageCount.current) return;
+        setMessages((current) => mergeFeed(feed.messages ?? [], current));
+      }
     };
     return () => source.close();
   }, [room.id]);
 
   async function send(text: string) {
+    const pending: LogMessage = {
+      id: `pending-${Date.now()}`,
+      from: 'vet',
+      time: clockLabel(),
+      text,
+      pending: true,
+    };
+    setMessages((current) => [...current, pending]);
+    setProblem('');
     const saved = await sendConsultLine(room.id, text);
     if (!saved.ok) {
+      setMessages((current) => current.filter((item) => item.id !== pending.id));
+      setProblem(saved.message || '메시지를 보내지 못했습니다.');
       if (saved.closed) {
         setEnded(true);
         setChannel('chat');
       }
-      return;
+      return false;
     }
+    holdFeed.current = Date.now() + 3000;
     setMessages(saved.messages);
+    return true;
   }
 
   async function finish() {
+    endedLocally.current = true;
     const result = await closeConsult(room.id);
     if (!result.ok) {
+      endedLocally.current = false;
       setModal(null);
       onFailed(result.message || '상담을 종료하지 못했습니다.');
       return;
     }
     onEnded(room.id);
+    setProblem('');
     setEnded(true);
     setChannel('chat');
     setModal(null);
@@ -486,6 +546,7 @@ function ConsultChatPane({
         <ChevronLeft aria-hidden size={20} />
         목록
       </button>
+      {problem ? <p className="bg-[#f7e7db] px-4 py-2 text-sm font-bold text-[#352c32]">{problem}</p> : null}
       {channel === 'chat' || ended ? (
         <ChatDesk
           roomId={room.id}
@@ -495,27 +556,30 @@ function ConsultChatPane({
           options={options}
           channel={channel}
           messages={messages}
-          onChannel={setChannel}
-          onSend={(text) => void send(text)}
+          partnerTyping={partnerTyping}
+          onChannel={chooseChannel}
+          onSend={(text) => send(text)}
           onEnd={() => setModal('end')}
         />
       ) : channel === 'voice' ? (
         <VoiceDesk
+          roomId={room.id}
           name={room.petName}
           elapsed={elapsed}
           options={options}
           channel={channel}
-          onChannel={setChannel}
+          onChannel={chooseChannel}
           onEnd={() => setModal('end')}
         />
       ) : (
         <VideoDesk
+          roomId={room.id}
           name={room.petName}
           symptoms={room.symptoms}
           elapsed={elapsed}
           options={options}
           channel={channel}
-          onChannel={setChannel}
+          onChannel={chooseChannel}
           onEnd={() => setModal('end')}
           onExtendWait={() => undefined}
           onExtend={() => undefined}
@@ -544,7 +608,15 @@ function ConsultChatPane({
 type SessionMode = 'video' | 'chat' | 'voice' | 'both' | 'thread';
 type SessionChannel = 'video' | 'chat' | 'voice';
 type Modal = 'end' | 'extend-wait' | 'extend' | 'guardian' | null;
-type LogMessage = { id: string; from: 'guardian' | 'vet' | 'system'; time: string; text: string };
+type LogMessage = { id: string; from: 'guardian' | 'vet' | 'system'; time: string; text: string; pending?: boolean };
+
+const PARTNER_LEFT = '보호자가 상담을 종료했습니다.';
+
+function mergeFeed(incoming: LogMessage[], current: LogMessage[]) {
+  const delivered = new Set(incoming.map((item) => `${item.from}\n${item.text}`));
+  const pending = current.filter((item) => item.pending && !delivered.has(`${item.from}\n${item.text}`));
+  return [...incoming, ...pending];
+}
 
 const SEED_MESSAGES: LogMessage[] = [
   { id: 'photo', from: 'guardian', time: '오전 11:11', text: '상태 사진보냅니다.' },
@@ -566,43 +638,87 @@ export function SessionScreen({ mode, name = '반려동물', roomId = '' }: { mo
   const elapsed = useSessionClock();
   const [modal, setModal] = useState<Modal>(null);
   const [channel, setChannel] = useState<SessionChannel>(mode === 'chat' || mode === 'thread' ? 'chat' : mode === 'voice' ? 'voice' : 'video');
+  const remoteMethod = useConsultMethod(roomId);
+  const preferred = useRef<SessionChannel | ''>('');
+  const chooseChannel = (next: SessionChannel) => {
+    preferred.current = next;
+    setChannel(next);
+    publishConsultMethod(roomId, next);
+  };
   const [messages, setMessages] = useState<LogMessage[]>(roomId ? [] : SEED_MESSAGES);
+  const [partnerTyping, setPartnerTyping] = useState(false);
   const [closed, setClosed] = useState(mode === 'thread');
   const [problem, setProblem] = useState('');
   const ended = closed;
   const options = ended ? [] : channelOptions(mode);
+  const holdFeed = useRef(0);
+  const messageCount = useRef(0);
+  const endedLocally = useRef(false);
+  messageCount.current = messages.length;
+
+  useEffect(() => {
+    if (endedLocally.current) return;
+    if (remoteMethod !== 'video' && remoteMethod !== 'voice' && remoteMethod !== 'chat') return;
+    if (preferred.current && preferred.current !== remoteMethod) return;
+    preferred.current = '';
+    setChannel(remoteMethod);
+  }, [remoteMethod]);
 
   useEffect(() => {
     if (!roomId) return;
     const source = new EventSource(`/api/consult/rooms/${encodeURIComponent(roomId)}/events`);
     source.onmessage = (event) => {
-      let feed: { messages?: LogMessage[]; ended?: boolean; cancelled?: boolean };
+      let feed: { messages?: LogMessage[]; ended?: boolean; cancelled?: boolean; partnerTyping?: boolean };
       try {
         feed = JSON.parse(event.data) as typeof feed;
       } catch {
         return;
       }
-      if (Array.isArray(feed.messages)) setMessages(feed.messages);
-      if (feed.ended || feed.cancelled) setClosed(true);
+      setPartnerTyping(feed.partnerTyping === true);
+      if ((feed.ended || feed.cancelled) && !endedLocally.current) {
+        setProblem('');
+        setClosed(true);
+        setModal('guardian');
+      }
+      if (Array.isArray(feed.messages)) {
+        if (Date.now() < holdFeed.current && feed.messages.length < messageCount.current) return;
+        setMessages((current) => mergeFeed(feed.messages ?? [], current));
+      }
     };
     return () => source.close();
   }, [roomId]);
 
   async function send(text: string) {
-    if (!roomId) {
-      setMessages((current) => [...current, { id: `local-${Date.now()}`, from: 'vet', time: clockLabel(), text }]);
-      return;
-    }
+    const pending: LogMessage = {
+      id: `pending-${Date.now()}`,
+      from: 'vet',
+      time: clockLabel(),
+      text,
+      pending: true,
+    };
+    setMessages((current) => [...current, pending]);
+    setProblem('');
+    if (!roomId) return true;
     const saved = await sendConsultLine(roomId, text);
     if (!saved.ok) {
+      setMessages((current) => current.filter((item) => item.id !== pending.id));
+      setProblem(saved.message || '메시지를 보내지 못했습니다.');
       if (saved.closed) {
         setClosed(true);
         setChannel('chat');
       }
-      return;
+      return false;
     }
+    holdFeed.current = Date.now() + 3000;
     setMessages(saved.messages);
+    return true;
   }
+
+  useEffect(() => {
+    if (modal !== 'guardian') return;
+    const timer = window.setTimeout(() => router.push('/live'), 1400);
+    return () => window.clearTimeout(timer);
+  }, [modal, router]);
 
   async function finish() {
     if (!roomId) {
@@ -610,13 +726,16 @@ export function SessionScreen({ mode, name = '반려동물', roomId = '' }: { mo
       setModal(null);
       return;
     }
+    endedLocally.current = true;
     const result = await closeConsult(roomId);
     if (!result.ok) {
+      endedLocally.current = false;
       setProblem(result.message || '상담을 종료하지 못했습니다.');
       setModal(null);
       return;
     }
     setProblem('');
+    endedLocally.current = true;
     setClosed(true);
     setChannel('chat');
     setModal(null);
@@ -624,7 +743,12 @@ export function SessionScreen({ mode, name = '반려동물', roomId = '' }: { mo
 
   const dialog = modal ? (
     <div className="absolute inset-0 z-30 flex items-center justify-center bg-[#1c1416]/75 px-6">
-      <button type="button" className="absolute inset-0" aria-label="닫기" onClick={() => setModal(null)} />
+      <button
+        type="button"
+        className="absolute inset-0"
+        aria-label="닫기"
+        onClick={() => (modal === 'guardian' ? router.push('/live') : setModal(null))}
+      />
       <div className="relative z-10 w-full max-w-[342px] rounded-[28px] bg-white p-5">
         {modal === 'extend-wait' ? (
           <p className="text-sm leading-[22px] text-[#352c32]">
@@ -636,7 +760,9 @@ export function SessionScreen({ mode, name = '반려동물', roomId = '' }: { mo
           <p className="text-base leading-6 font-bold text-[#352c32]">상담자가 상담연장을 요청합니다. 연장하시겠습니까?</p>
         ) : null}
         {modal === 'guardian' ? (
-          <p className="text-base leading-6 font-bold text-[#352c32]">보호자 요청에 의해 상담이 종료되었습니다.</p>
+          <p role="status" className="text-base leading-6 font-bold text-[#352c32]">
+            보호자가 상담을 종료했습니다.
+          </p>
         ) : null}
         <div className="mt-4 flex gap-2">
           {modal === 'guardian' || modal === 'extend-wait' ? (
@@ -680,8 +806,9 @@ export function SessionScreen({ mode, name = '반려동물', roomId = '' }: { mo
             options={options}
             channel={channel}
             messages={messages}
-            onChannel={setChannel}
-            onSend={(text) => void send(text)}
+            partnerTyping={partnerTyping}
+            onChannel={chooseChannel}
+            onSend={(text) => send(text)}
             onLeave={() => router.push('/live')}
             onEnd={() => setModal('end')}
             onExtendWait={() => setModal('extend-wait')}
@@ -690,20 +817,22 @@ export function SessionScreen({ mode, name = '반려동물', roomId = '' }: { mo
           />
         ) : channel === 'voice' ? (
           <VoiceDesk
+            roomId={roomId}
             name={name}
             elapsed={elapsed}
             options={options}
             channel={channel}
-            onChannel={setChannel}
+            onChannel={chooseChannel}
             onEnd={() => setModal('end')}
           />
         ) : (
           <VideoDesk
+            roomId={roomId}
             name={name}
             elapsed={elapsed}
             options={options}
             channel={channel}
-            onChannel={setChannel}
+            onChannel={chooseChannel}
             onEnd={() => setModal('end')}
             onExtendWait={() => setModal('extend-wait')}
             onExtend={() => setModal('extend')}
@@ -792,6 +921,7 @@ function VetActions({
 }
 
 function VoiceDesk({
+  roomId = '',
   name,
   elapsed,
   options,
@@ -799,6 +929,7 @@ function VoiceDesk({
   onChannel,
   onEnd,
 }: {
+  roomId?: string;
   name: string;
   elapsed: string;
   options: { id: SessionChannel; label: string }[];
@@ -807,8 +938,17 @@ function VoiceDesk({
   onEnd: () => void;
 }) {
   const [micOn, setMicOn] = useState(true);
+  const call = useConsultCall(roomId, 'vet', roomId ? 'voice' : '');
+  const remoteAudio = useRemoteAudio(call.remoteStream);
+  const heard = Boolean(call.remoteStream?.getAudioTracks().length);
+  useEffect(() => {
+    call.localStream?.getAudioTracks().forEach((track) => {
+      track.enabled = micOn;
+    });
+  }, [call.localStream, micOn]);
   return (
     <div className="flex min-h-0 flex-1 flex-col">
+      <audio ref={remoteAudio} autoPlay />
       <div className="flex min-h-0 flex-1 flex-col gap-2 px-5 pt-2 pb-3">
         <MethodSwitch options={options} channel={channel} onChannel={onChannel} />
         <div className="flex min-h-[240px] flex-1 flex-col items-center justify-center gap-3 rounded-[20px] bg-[#352c32] text-white">
@@ -816,6 +956,7 @@ function VoiceDesk({
             {micOn ? <Mic aria-hidden /> : <MicOff aria-hidden />}
           </span>
           <p className="text-sm font-medium">음성 상담 · {name}</p>
+          <p className="text-xs text-white/80">{heard ? '보호자 음성이 연결되었습니다' : '보호자 음성을 연결하는 중'}</p>
           <SessionElapsed elapsed={elapsed} tone="dark" />
           <button
             type="button"
@@ -838,6 +979,7 @@ function VoiceDesk({
 }
 
 function VideoDesk({
+  roomId = '',
   name,
   symptoms = '',
   elapsed,
@@ -849,6 +991,7 @@ function VideoDesk({
   onExtend,
   onGuardian,
 }: {
+  roomId?: string;
   name: string;
   symptoms?: string;
   elapsed: string;
@@ -863,12 +1006,27 @@ function VideoDesk({
   const [micOn, setMicOn] = useState(true);
   const [videoOn, setVideoOn] = useState(true);
   const [fullscreen, setFullscreen] = useState(false);
+  const call = useConsultCall(roomId, 'vet', roomId ? 'video' : '');
+  const remoteAudio = useRemoteAudio(call.remoteStream);
+  useEffect(() => {
+    const media = call.localStream;
+    if (!media) return;
+    media.getVideoTracks().forEach((track) => {
+      track.enabled = videoOn;
+    });
+    media.getAudioTracks().forEach((track) => {
+      track.enabled = micOn;
+    });
+  }, [call.localStream, micOn, videoOn]);
   const stage = (
     <VideoStage
       name={name}
       elapsed={elapsed}
       micOn={micOn}
       videoOn={videoOn}
+      localStream={call.localStream}
+      remoteAudio={remoteAudio}
+      remoteStream={call.remoteStream}
       fullscreen={fullscreen}
       onMic={() => setMicOn((value) => !value)}
       onVideo={() => setVideoOn((value) => !value)}
@@ -906,6 +1064,9 @@ function VideoStage({
   elapsed,
   micOn,
   videoOn,
+  remoteAudio,
+  localStream,
+  remoteStream,
   fullscreen,
   onMic,
   onVideo,
@@ -916,12 +1077,32 @@ function VideoStage({
   elapsed: string;
   micOn: boolean;
   videoOn: boolean;
+  remoteAudio: RefObject<HTMLAudioElement | null>;
+  localStream: MediaStream | null;
+  remoteStream: MediaStream | null;
   fullscreen: boolean;
   onMic: () => void;
   onVideo: () => void;
   onFullscreen: () => void;
   onEnd: () => void;
 }) {
+  const remoteVideo = useRef<HTMLVideoElement>(null);
+  const localVideo = useRef<HTMLVideoElement>(null);
+  useEffect(() => {
+    const element = remoteVideo.current;
+    if (!element || !remoteStream || element.srcObject === remoteStream) return;
+    element.srcObject = remoteStream;
+    element.muted = true;
+    void element.play().catch(() => undefined);
+  }, [remoteStream]);
+  useEffect(() => {
+    const element = localVideo.current;
+    if (!element || !localStream || element.srcObject === localStream) return;
+    element.srcObject = localStream;
+    void element.play().catch(() => undefined);
+  }, [localStream]);
+  const remoteReady = Boolean(remoteStream?.getVideoTracks().length);
+  const localReady = Boolean(localStream?.getVideoTracks().length) && videoOn;
   return (
     <div
       className={
@@ -931,6 +1112,20 @@ function VideoStage({
       }
     >
       <div className="absolute inset-0 bg-[radial-gradient(circle_at_50%_42%,#5c4a52_0%,#352c32_62%)]" />
+      <audio ref={remoteAudio} autoPlay />
+      <video
+        ref={remoteVideo}
+        autoPlay
+        muted
+        playsInline
+        aria-label={`${name} 카메라`}
+        className={`absolute inset-0 h-full w-full object-cover ${remoteReady ? '' : 'hidden'}`}
+      />
+      {remoteReady ? null : (
+        <p className="absolute inset-x-8 top-1/2 z-[1] -translate-y-1/2 text-center text-sm font-medium text-white">
+          보호자 화면을 연결하는 중
+        </p>
+      )}
       <div className="absolute top-2.5 left-2.5 z-10 flex flex-col items-start gap-1.5">
         <SessionElapsed elapsed={elapsed} tone="dark" />
         <p className="rounded-full bg-black/45 px-3 py-1 text-[12px] leading-4 font-medium text-white backdrop-blur-sm">
@@ -938,9 +1133,19 @@ function VideoStage({
         </p>
       </div>
       <div className="absolute top-[84px] right-2.5 z-[1] flex h-[128px] w-[96px] items-end overflow-hidden rounded-2xl border-2 border-white bg-[#1c1416] shadow-[0_8px_18px_rgba(28,20,22,0.35)]">
-        <p className="absolute inset-0 flex items-center justify-center px-2 text-center text-[11px] leading-4 text-white">
-          {videoOn ? '카메라 준비 중' : '카메라 꺼짐'}
-        </p>
+        <video
+          ref={localVideo}
+          autoPlay
+          muted
+          playsInline
+          aria-label="내 카메라"
+          className={`pointer-events-none h-full w-full -scale-x-100 object-cover ${localReady ? '' : 'hidden'}`}
+        />
+        {localReady ? null : (
+          <p className="absolute inset-0 flex items-center justify-center px-2 text-center text-[11px] leading-4 text-white">
+            {videoOn ? '카메라 준비 중' : '카메라 꺼짐'}
+          </p>
+        )}
         <span className="absolute bottom-1 left-1 rounded bg-[#1c1416]/70 px-1 text-[10px] leading-4 text-white">나</span>
       </div>
       <div className="absolute bottom-2 left-1/2 z-10 flex max-w-[calc(100%-1.25rem)] -translate-x-1/2 flex-wrap justify-center gap-1.5">
@@ -1008,11 +1213,11 @@ function ClosureActions({ roomId }: { roomId: string }) {
             aria-pressed={score === value}
             aria-label={`${value}점`}
             onClick={() => setScore(value)}
-            className={`flex size-9 items-center justify-center rounded-full text-sm font-bold ${
+            className={`flex size-9 items-center justify-center rounded-full ${
               value <= score ? 'bg-[#77565e] text-white' : 'bg-[#f7e7db] text-[#77565e]'
             }`}
           >
-            {value}
+            <Star size={16} className={value <= score ? 'fill-current' : ''} aria-hidden />
           </button>
         ))}
       </div>
@@ -1070,6 +1275,7 @@ function ChatDesk({
   options,
   channel,
   messages,
+  partnerTyping = false,
   onChannel,
   onSend,
   onLeave,
@@ -1085,8 +1291,9 @@ function ChatDesk({
   options: { id: SessionChannel; label: string }[];
   channel: SessionChannel;
   messages: LogMessage[];
+  partnerTyping?: boolean;
   onChannel: (channel: SessionChannel) => void;
-  onSend: (text: string) => void;
+  onSend: (text: string) => Promise<boolean | void> | boolean | void;
   onLeave?: () => void;
   onEnd: () => void;
   onExtendWait?: () => void;
@@ -1094,7 +1301,7 @@ function ChatDesk({
   onGuardian?: () => void;
 }) {
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-[#faf6f2]">
+    <div data-chat-desk className="flex min-h-0 flex-1 flex-col bg-[#faf6f2]">
       <div className="flex shrink-0 items-center gap-2.5 border-b border-[#e4d8d4] bg-white px-4 py-2.5">
         <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-[#f3ebe7] text-[#77565e]">
           <PawPrint aria-hidden size={18} />
@@ -1122,7 +1329,7 @@ function ChatDesk({
           <MethodSwitch options={options} channel={channel} onChannel={onChannel} />
         </div>
       ) : null}
-      <ChatThread messages={messages} />
+      <ChatThread messages={messages} partnerTyping={partnerTyping} />
       {ended ? (
         <div className="shrink-0 px-5 pt-2 pb-4">
           {roomId ? <ClosureActions roomId={roomId} /> : null}
@@ -1142,16 +1349,16 @@ function ChatDesk({
               <VetActions onExtendWait={onExtendWait} onExtend={onExtend} onGuardian={onGuardian} />
             </div>
           ) : null}
-          <ChatComposer onSend={onSend} />
+          <ChatComposer roomId={roomId} onSend={onSend} />
         </>
       )}
     </div>
   );
 }
 
-function ChatThread({ messages }: { messages: LogMessage[] }) {
+function ChatThread({ messages, partnerTyping }: { messages: LogMessage[]; partnerTyping: boolean }) {
   return (
-    <div className="scrollbar-none min-h-0 flex-1 overflow-y-auto px-4 py-4">
+    <div data-chat-scroll className="scrollbar-none min-h-0 flex-1 overflow-y-auto px-4 py-4">
       <div className="flex flex-col gap-1.5">
         <p className="mx-auto mb-2 rounded-full bg-white px-3 py-1 text-[11px] leading-4 text-[#796a70]">오늘</p>
         {messages.map((message, index) => (
@@ -1162,6 +1369,25 @@ function ChatThread({ messages }: { messages: LogMessage[] }) {
             showTime={messages[index + 1]?.from !== message.from}
           />
         ))}
+        {partnerTyping ? (
+          <div className="mt-2 flex items-end gap-1.5" aria-live="polite">
+            <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-[#f3ebe7] text-[#77565e]">
+              <PawPrint aria-hidden size={14} />
+            </span>
+            <p className="flex items-center gap-2 rounded-[18px] rounded-bl-md bg-white px-3.5 py-2 text-sm leading-[22px] text-[#352c32]">
+              <span className="inline-flex items-end gap-1" aria-hidden="true">
+                {[0, 150, 300].map((delay) => (
+                  <span
+                    key={delay}
+                    className="size-1.5 animate-bounce rounded-full bg-current motion-reduce:animate-none"
+                    style={{ animationDelay: `${delay}ms` }}
+                  />
+                ))}
+              </span>
+              보호자 작성 중
+            </p>
+          </div>
+        ) : null}
       </div>
     </div>
   );
@@ -1198,7 +1424,7 @@ function ChatBubble({
       )}
       {mine && showTime ? (
         <span className="flex flex-col items-end gap-0.5">
-          <span className="text-[10px] leading-4 text-[#796a70]">읽음</span>
+          <span className="text-[10px] leading-4 text-[#796a70]">{message.pending ? '보내는 중' : '읽음'}</span>
           {time}
         </span>
       ) : null}
@@ -1219,10 +1445,31 @@ function ChatBubble({
   );
 }
 
-function ChatComposer({ onSend }: { onSend: (text: string) => void }) {
+function ChatComposer({
+  roomId,
+  onSend,
+}: {
+  roomId?: string;
+  onSend: (text: string) => Promise<boolean | void> | boolean | void;
+}) {
   const [draft, setDraft] = useState('');
+  const typingSent = useRef(0);
+
+  function publishTyping(active: boolean) {
+    if (!roomId) return;
+    const now = Date.now();
+    if (active && now - typingSent.current < 800) return;
+    typingSent.current = active ? now : 0;
+    void fetch(`/api/consult/rooms/${encodeURIComponent(roomId)}/typing`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ active }),
+    });
+  }
+
   return (
     <form
+      data-chat-composer
       className="shrink-0 border-t border-[#e4d8d4] bg-[#faf6f2] px-3 pt-2 pb-4"
       onSubmit={(event) => {
         event.preventDefault();
@@ -1230,8 +1477,11 @@ function ChatComposer({ onSend }: { onSend: (text: string) => void }) {
         if (!text) {
           return;
         }
-        onSend(text);
         setDraft('');
+        publishTyping(false);
+        void Promise.resolve(onSend(text)).then((kept) => {
+          if (kept === false) setDraft(text);
+        });
       }}
     >
       <div className="flex items-center gap-2">
@@ -1246,7 +1496,10 @@ function ChatComposer({ onSend }: { onSend: (text: string) => void }) {
           value={draft}
           placeholder="메시지 입력"
           aria-label="메시지 입력"
-          onChange={(event) => setDraft(event.target.value)}
+          onChange={(event) => {
+            setDraft(event.target.value);
+            publishTyping(Boolean(event.target.value.trim()));
+          }}
           className="h-11 min-w-0 flex-1 rounded-full bg-white px-4 text-base text-[#352c32] outline-none placeholder:text-[#796a70]"
         />
         <button

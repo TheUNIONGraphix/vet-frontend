@@ -1,4 +1,5 @@
 import { MongoClient, ObjectId, type ChangeStream } from 'mongodb';
+import { consultMongoOptions } from '@/lib/consultMongo';
 
 type WatchState = { client?: Promise<MongoClient> };
 
@@ -6,7 +7,7 @@ function sharedClient(url: string) {
   const state = globalThis as typeof globalThis & { vetMongo?: WatchState };
   if (!state.vetMongo) state.vetMongo = {};
   if (!state.vetMongo.client) {
-    state.vetMongo.client = new MongoClient(url).connect();
+    state.vetMongo.client = new MongoClient(url, consultMongoOptions()).connect();
   }
   return state.vetMongo.client;
 }

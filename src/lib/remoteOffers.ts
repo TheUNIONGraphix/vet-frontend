@@ -41,6 +41,7 @@ async function matchingFetch(path: string, accessToken: string, init?: RequestIn
       ...(init?.headers ?? {}),
     },
     cache: 'no-store',
+    signal: init?.signal ?? AbortSignal.timeout(8000),
   });
 }
 
@@ -89,12 +90,16 @@ export async function releaseRemoteAssignment(accessToken: string, requestUuid: 
   ).catch(() => undefined);
 }
 
-export async function acceptRemoteOffer(accessToken: string, requestUuid: string) {
-  const offers = await listRemoteOffers(accessToken);
-  const offer = offers.find((row) => row.requestUuid === requestUuid);
-  if (!offer) return { ok: false as const, message: '수락할 상담 요청이 없습니다.' };
+export async function acceptRemoteOffer(accessToken: string, requestUuid: string, offerId = '') {
+  const offers = await listRemoteOffers(accessToken).catch(() => []);
+  const offer =
+    offers.find((row) => row.offerId === offerId) ??
+    offers.find((row) => row.requestUuid === requestUuid) ??
+    null;
+  const targetId = offer?.offerId || (UUID.test(offerId) ? offerId : '');
+  if (!targetId) return { ok: false as const, message: '수락할 상담 요청이 없습니다.' };
   const response = await matchingFetch(
-    `/api/veterinarians/me/matching-offers/${encodeURIComponent(offer.offerId)}/acceptance`,
+    `/api/veterinarians/me/matching-offers/${encodeURIComponent(targetId)}/acceptance`,
     accessToken,
     { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' },
   );
@@ -103,5 +108,43 @@ export async function acceptRemoteOffer(accessToken: string, requestUuid: string
     const message = text(body?.message);
     return { ok: false as const, message: message || '상담 요청을 수락하지 못했습니다.' };
   }
-  return { ok: true as const, offer };
+  return {
+    ok: true as const,
+    offer: offer ?? {
+      offerId: targetId,
+      requestUuid,
+      method: 'chat',
+      petName: '',
+      symptoms: '',
+    },
+  };
+}
+
+export async function declineRemoteOffer(accessToken: string, requestUuid: string, offerId = '') {
+  if (!accessToken) return { ok: false as const, message: '거절할 상담 요청이 없습니다.' };
+  const offers = await listRemoteOffers(accessToken).catch(() => []);
+  const offer =
+    offers.find((row) => row.offerId === offerId) ??
+    offers.find((row) => row.requestUuid === requestUuid) ??
+    null;
+  const targetId = offer?.offerId || (UUID.test(offerId) ? offerId : '');
+  if (!targetId) return { ok: false as const, message: '거절할 상담 요청이 없습니다.' };
+  const response = await matchingFetch(
+    `/api/veterinarians/me/matching-offers/${encodeURIComponent(targetId)}/rejection`,
+    accessToken,
+    { method: 'POST' },
+  );
+  if (!response.ok) {
+    const body = (await response.json().catch(() => null)) as { message?: unknown } | null;
+    return { ok: false as const, message: text(body?.message) || '상담 요청을 거절하지 못했습니다.' };
+  }
+  return { ok: true as const };
+}
+
+export async function openRemoteConnection(accessToken: string, requestUuid: string) {
+  if (!accessToken || !UUID.test(requestUuid)) return;
+  await matchingFetch(`/api/consultations/${encodeURIComponent(requestUuid)}/connections`, accessToken, {
+    method: 'POST',
+    headers: { 'Idempotency-Key': requestUuid },
+  }).catch(() => undefined);
 }
