@@ -103,6 +103,8 @@ export function useConsultCall(roomId: string, role: 'caregiver' | 'vet', mode: 
     const remote = new MediaStream();
     const pc = new RTCPeerConnection(ICE);
     const applied = new Set<string>();
+    let appliedOffer = '';
+    let appliedAnswer = '';
     let published = false;
     const queued: RTCIceCandidateInit[] = [];
     const publish = (candidate: RTCIceCandidateInit) => {
@@ -132,24 +134,38 @@ export function useConsultCall(roomId: string, role: 'caregiver' | 'vet', mode: 
     const pull = async () => {
       const signal = await readSignal(roomId);
       if (cancel || !signal || pc.connectionState === 'closed') return;
-      if (role === 'caregiver' && signal.answer?.sdp && !pc.currentRemoteDescription) {
-        await pc.setRemoteDescription(signal.answer).catch(() => undefined);
+      if (role === 'caregiver' && signal.answer?.sdp && appliedAnswer !== signal.answer.sdp) {
+        try {
+          await pc.setRemoteDescription(signal.answer);
+          appliedAnswer = signal.answer.sdp;
+        } catch {
+          // The answer can arrive before the local offer is ready. The next poll tries again.
+        }
       }
-      if (role === 'vet' && signal.offer?.sdp && pc.currentRemoteDescription?.sdp !== signal.offer.sdp) {
-        await pc.setRemoteDescription(signal.offer).catch(() => undefined);
-        if (pc.signalingState === 'have-remote-offer') {
-          const answer = await pc.createAnswer();
-          await pc.setLocalDescription(answer);
-          await sendSignal(roomId, { kind: 'answer', description: pc.localDescription });
-          flush();
+      if (role === 'vet' && signal.offer?.sdp && appliedOffer !== signal.offer.sdp) {
+        try {
+          await pc.setRemoteDescription(signal.offer);
+          if (pc.signalingState === 'have-remote-offer') {
+            const answer = await pc.createAnswer();
+            await pc.setLocalDescription(answer);
+            await sendSignal(roomId, { kind: 'answer', description: pc.localDescription });
+            flush();
+          }
+          appliedOffer = signal.offer.sdp;
+        } catch {
+          // Keep the previous offer marker so this offer is tried again.
         }
       }
       const incoming = role === 'caregiver' ? signal.vetCandidates : signal.caregiverCandidates;
       if (!pc.remoteDescription || !incoming) return;
       for (const item of incoming) {
         if (applied.has(item.candidate)) continue;
-        applied.add(item.candidate);
-        await pc.addIceCandidate(item).catch(() => undefined);
+        try {
+          await pc.addIceCandidate(item);
+          applied.add(item.candidate);
+        } catch {
+          // The candidate can arrive before the matching description. The next poll tries again.
+        }
       }
     };
 
