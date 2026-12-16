@@ -1293,7 +1293,7 @@ function ChatDesk({
   onGuardian?: () => void;
 }) {
   return (
-    <div className="flex min-h-0 flex-1 flex-col bg-[#faf6f2]">
+    <div data-chat-desk className="flex min-h-0 flex-1 flex-col bg-[#faf6f2]">
       <div className="flex shrink-0 items-center gap-2.5 border-b border-[#e4d8d4] bg-white px-4 py-2.5">
         <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-[#f3ebe7] text-[#77565e]">
           <PawPrint aria-hidden size={18} />
@@ -1350,7 +1350,7 @@ function ChatDesk({
 
 function ChatThread({ messages }: { messages: LogMessage[] }) {
   return (
-    <div className="scrollbar-none min-h-0 flex-1 overflow-y-auto px-4 py-4">
+    <div data-chat-scroll className="scrollbar-none min-h-0 flex-1 overflow-y-auto px-4 py-4">
       <div className="flex flex-col gap-1.5">
         <p className="mx-auto mb-2 rounded-full bg-white px-3 py-1 text-[11px] leading-4 text-[#796a70]">오늘</p>
         {messages.map((message, index) => (
@@ -1422,6 +1422,7 @@ function ChatComposer({ onSend }: { onSend: (text: string) => Promise<boolean | 
   const [draft, setDraft] = useState('');
   return (
     <form
+      data-chat-composer
       className="shrink-0 border-t border-[#e4d8d4] bg-[#faf6f2] px-3 pt-2 pb-4"
       onSubmit={(event) => {
         event.preventDefault();
