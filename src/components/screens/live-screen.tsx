@@ -437,6 +437,7 @@ function ConsultChatPane({
   onFailed: (message: string) => void;
 }) {
   const [messages, setMessages] = useState<LogMessage[]>([]);
+  const [partnerTyping, setPartnerTyping] = useState(false);
   const [ended, setEnded] = useState(room.status !== 'open');
   const [channel, setChannel] = useState<SessionChannel>('chat');
   const remoteMethod = useConsultMethod(room.id);
@@ -473,12 +474,13 @@ function ConsultChatPane({
   useEffect(() => {
     const source = new EventSource(`/api/consult/rooms/${encodeURIComponent(room.id)}/events`);
     source.onmessage = (event) => {
-      let feed: { messages?: LogMessage[]; ended?: boolean; cancelled?: boolean };
+      let feed: { messages?: LogMessage[]; ended?: boolean; cancelled?: boolean; partnerTyping?: boolean };
       try {
         feed = JSON.parse(event.data) as typeof feed;
       } catch {
         return;
       }
+      setPartnerTyping(feed.partnerTyping === true);
       if ((feed.ended || feed.cancelled) && !endedLocally.current && !closing.current) {
         closing.current = true;
         setProblem(PARTNER_LEFT);
@@ -554,6 +556,7 @@ function ConsultChatPane({
           options={options}
           channel={channel}
           messages={messages}
+          partnerTyping={partnerTyping}
           onChannel={chooseChannel}
           onSend={(text) => send(text)}
           onEnd={() => setModal('end')}
@@ -643,6 +646,7 @@ export function SessionScreen({ mode, name = '반려동물', roomId = '' }: { mo
     publishConsultMethod(roomId, next);
   };
   const [messages, setMessages] = useState<LogMessage[]>(roomId ? [] : SEED_MESSAGES);
+  const [partnerTyping, setPartnerTyping] = useState(false);
   const [closed, setClosed] = useState(mode === 'thread');
   const [problem, setProblem] = useState('');
   const ended = closed;
@@ -664,12 +668,13 @@ export function SessionScreen({ mode, name = '반려동물', roomId = '' }: { mo
     if (!roomId) return;
     const source = new EventSource(`/api/consult/rooms/${encodeURIComponent(roomId)}/events`);
     source.onmessage = (event) => {
-      let feed: { messages?: LogMessage[]; ended?: boolean; cancelled?: boolean };
+      let feed: { messages?: LogMessage[]; ended?: boolean; cancelled?: boolean; partnerTyping?: boolean };
       try {
         feed = JSON.parse(event.data) as typeof feed;
       } catch {
         return;
       }
+      setPartnerTyping(feed.partnerTyping === true);
       if ((feed.ended || feed.cancelled) && !endedLocally.current) {
         setProblem('');
         setClosed(true);
@@ -801,6 +806,7 @@ export function SessionScreen({ mode, name = '반려동물', roomId = '' }: { mo
             options={options}
             channel={channel}
             messages={messages}
+            partnerTyping={partnerTyping}
             onChannel={chooseChannel}
             onSend={(text) => send(text)}
             onLeave={() => router.push('/live')}
@@ -1269,6 +1275,7 @@ function ChatDesk({
   options,
   channel,
   messages,
+  partnerTyping = false,
   onChannel,
   onSend,
   onLeave,
@@ -1284,6 +1291,7 @@ function ChatDesk({
   options: { id: SessionChannel; label: string }[];
   channel: SessionChannel;
   messages: LogMessage[];
+  partnerTyping?: boolean;
   onChannel: (channel: SessionChannel) => void;
   onSend: (text: string) => Promise<boolean | void> | boolean | void;
   onLeave?: () => void;
@@ -1321,7 +1329,7 @@ function ChatDesk({
           <MethodSwitch options={options} channel={channel} onChannel={onChannel} />
         </div>
       ) : null}
-      <ChatThread messages={messages} />
+      <ChatThread messages={messages} partnerTyping={partnerTyping} />
       {ended ? (
         <div className="shrink-0 px-5 pt-2 pb-4">
           {roomId ? <ClosureActions roomId={roomId} /> : null}
@@ -1341,14 +1349,14 @@ function ChatDesk({
               <VetActions onExtendWait={onExtendWait} onExtend={onExtend} onGuardian={onGuardian} />
             </div>
           ) : null}
-          <ChatComposer onSend={onSend} />
+          <ChatComposer roomId={roomId} onSend={onSend} />
         </>
       )}
     </div>
   );
 }
 
-function ChatThread({ messages }: { messages: LogMessage[] }) {
+function ChatThread({ messages, partnerTyping }: { messages: LogMessage[]; partnerTyping: boolean }) {
   return (
     <div data-chat-scroll className="scrollbar-none min-h-0 flex-1 overflow-y-auto px-4 py-4">
       <div className="flex flex-col gap-1.5">
@@ -1361,6 +1369,25 @@ function ChatThread({ messages }: { messages: LogMessage[] }) {
             showTime={messages[index + 1]?.from !== message.from}
           />
         ))}
+        {partnerTyping ? (
+          <div className="mt-2 flex items-end gap-1.5" aria-live="polite">
+            <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-[#f3ebe7] text-[#77565e]">
+              <PawPrint aria-hidden size={14} />
+            </span>
+            <p className="flex items-center gap-2 rounded-[18px] rounded-bl-md bg-white px-3.5 py-2 text-sm leading-[22px] text-[#352c32]">
+              <span className="inline-flex items-end gap-1" aria-hidden="true">
+                {[0, 150, 300].map((delay) => (
+                  <span
+                    key={delay}
+                    className="size-1.5 animate-bounce rounded-full bg-current motion-reduce:animate-none"
+                    style={{ animationDelay: `${delay}ms` }}
+                  />
+                ))}
+              </span>
+              보호자 작성 중
+            </p>
+          </div>
+        ) : null}
       </div>
     </div>
   );
@@ -1418,8 +1445,28 @@ function ChatBubble({
   );
 }
 
-function ChatComposer({ onSend }: { onSend: (text: string) => Promise<boolean | void> | boolean | void }) {
+function ChatComposer({
+  roomId,
+  onSend,
+}: {
+  roomId?: string;
+  onSend: (text: string) => Promise<boolean | void> | boolean | void;
+}) {
   const [draft, setDraft] = useState('');
+  const typingSent = useRef(0);
+
+  function publishTyping(active: boolean) {
+    if (!roomId) return;
+    const now = Date.now();
+    if (active && now - typingSent.current < 800) return;
+    typingSent.current = active ? now : 0;
+    void fetch(`/api/consult/rooms/${encodeURIComponent(roomId)}/typing`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ active }),
+    });
+  }
+
   return (
     <form
       data-chat-composer
@@ -1431,6 +1478,7 @@ function ChatComposer({ onSend }: { onSend: (text: string) => Promise<boolean | 
           return;
         }
         setDraft('');
+        publishTyping(false);
         void Promise.resolve(onSend(text)).then((kept) => {
           if (kept === false) setDraft(text);
         });
@@ -1448,7 +1496,10 @@ function ChatComposer({ onSend }: { onSend: (text: string) => Promise<boolean | 
           value={draft}
           placeholder="메시지 입력"
           aria-label="메시지 입력"
-          onChange={(event) => setDraft(event.target.value)}
+          onChange={(event) => {
+            setDraft(event.target.value);
+            publishTyping(Boolean(event.target.value.trim()));
+          }}
           className="h-11 min-w-0 flex-1 rounded-full bg-white px-4 text-base text-[#352c32] outline-none placeholder:text-[#796a70]"
         />
         <button

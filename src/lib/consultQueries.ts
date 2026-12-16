@@ -149,6 +149,6 @@ export async function readConsultFeed(roomId: string) {
   try {
     return await readLiveFeed(roomId);
   } catch {
-    return { messages: [], ended: false, cancelled: false };
+    return { messages: [], ended: false, cancelled: false, partnerTyping: false };
   }
 }
